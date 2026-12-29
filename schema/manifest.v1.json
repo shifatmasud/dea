@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shifatmasud/dea/schema/manifest.v1.json",
+  "title": "DEA output manifest v1",
+  "description": "Root manifest.json of every DEA output repo. Agents read this first.",
+  "type": "object",
+  "required": ["schema", "site", "decodedAt", "source", "status", "stages", "files"],
+  "properties": {
+    "schema": { "const": "dea.manifest/v1" },
+    "dea": { "type": "object", "properties": { "version": { "type": "string" }, "commit": { "type": "string" } } },
+    "site": {
+      "type": "object",
+      "required": ["url", "slug"],
+      "properties": { "url": { "type": "string" }, "slug": { "type": "string" }, "title": { "type": "string" }, "pages": { "type": "array", "items": { "type": "string" } } }
+    },
+    "decodedAt": { "type": "string", "format": "date-time" },
+    "source": { "enum": ["live", "har"] },
+    "status": { "enum": ["done", "partial", "failed"], "description": "Worst status over the core stages (collect, split, tokens)." },
+    "stack": {
+      "type": "object",
+      "properties": {
+        "frameworks": { "type": "array", "items": { "type": "string" } },
+        "bundler": { "type": "string" },
+        "shape": { "type": "string" },
+        "webgl": { "type": "boolean" },
+        "webgpu": { "type": "boolean" },
+        "wasm": { "type": "boolean" }
+      }
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["stage", "status"],
+        "properties": { "stage": { "type": "string" }, "status": { "enum": ["done", "partial", "skipped", "failed"] }, "reason": { "type": "string" }, "stats": { "type": "object" } }
+      }
+    },
+    "counts": { "type": "object", "additionalProperties": { "type": "number" } },
+    "entry": { "type": "object", "description": "Where to read next, in order.", "additionalProperties": { "type": "string" } },
+    "files": {
+      "type": "array",
+      "description": "Every file in the repo except screenshots (summarised per folder).",
+      "items": {
+        "type": "object",
+        "required": ["path", "bytes", "purpose"],
+        "properties": { "path": { "type": "string" }, "bytes": { "type": "integer" }, "purpose": { "type": "string" } }
+      }
+    }
+  }
+}

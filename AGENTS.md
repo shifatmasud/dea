@@ -1,0 +1,100 @@
+# AGENTS.md: DEA (Decode Anything)
+
+DEA decodes the public, client-side frontend of a website into a private GitHub repo that agents can read fast.
+You are the main user. This file is the contract. `SKILL.md` has the same steps as a recipe.
+
+## Three operations
+
+These map 1:1 to a future MCP front door (`decode`, `status`, `read`). Nothing here changes when it is added.
+
+### 1. decode
+
+A. Live site (no bot wall):
+
+```
+POST /repos/shifatmasud/dea/actions/workflows/decode.yml/dispatches
+{ "ref": "main", "inputs": { "url": "https://oryzo.ai/", "pages": "", "depth": "", "stages": "", "issue": "" } }
+```
+
+This returns 204 with no run id. To get a handle you can poll, prefer B.
+
+B. Through an issue (best for agents: the issue is your handle, and the result is posted on it):
+
+```
+POST /repos/shifatmasud/dea/issues
+{ "title": "decode https://oryzo.ai/", "body": "pages: /,/about\ndepth: 2" }
+```
+
+Body lines are optional: `har:`, `pages:`, `depth:`, `stages:`, `repo:`.
+
+C. HAR import (site has a bot wall): first capture and commit a HAR (see "HAR capture"), then trigger A or B with `har: inputs/<slug>.har`.
+
+Inputs
+- `url` (required).
+- `har`: path in this repo, such as `inputs/<slug>.har`. It can be `.har.gz` or a folder of parts.
+- `pages`: comma list of paths. Default: `/` plus the config.
+- `depth`: extra internal pages to discover. `0` means only the listed pages.
+- `stages`: comma list from `collect, sourcemaps, detect, split, tokens, webgpu, wasm, workers, audio, canvas, dom, report, publish`. Default: all.
+- `repo`: output repo name. Default: `<slug>-dea`.
+- `issue`: issue number to comment on.
+
+`slug` is the host with dots turned into dashes, without `www.` (oryzo.ai becomes `oryzo-ai`).
+
+### 2. status
+
+- With an issue: read its comments. The final comment holds a machine line `<!-- dea-result {"status":...,"exitCode":...,"repo":...,"run":...} -->`.
+- Without one: `GET /repos/shifatmasud/dea/actions/workflows/decode.yml/runs?per_page=5`. The run name is `decode <url>`. When `conclusion` is set, download the `dea-result` artifact (result.json), or read the run's job summary.
+- A run takes about 10 to 40 minutes.
+
+`status` values: `done`, `partial` (output exists, but something was skipped, blocked or failed), `failed` (nothing collected).
+CLI exit codes: `0` done, `10` partial, `20` failed, `30` publish failed, `2` usage, `1` crash.
+
+### 3. read
+
+The output repo is `https://github.com/shifatmasud/<slug>-dea` (private). Read it from summary to detail, and stop when you have enough:
+
+1. `manifest.json`: schema `dea.manifest/v1` (see `schema/manifest.v1.json`). It holds site, date, source (`live` or `har`), stack, stage statuses, counts, and every file with size and purpose.
+2. `report.json` (or `report.md` for people).
+3. `modules/index.json`: one line per module, with purpose, bytes and files.
+4. `modules/graph.json`: entry points, imports and exports between modules, and the owner module of each shader.
+5. The files themselves: `modules/app/*`, `modules/vendor/*`, `shaders/*`, `tokens/tokens.json`, `source/original/*`.
+
+Each output repo has its own `AGENTS.md` with this map and its largest modules. Files over 256 KB are split into `.partN` files. Read through the contents API: `GET /repos/shifatmasud/<slug>-dea/contents/<path>`.
+
+## HAR capture (for sites with a bot wall)
+
+Use whatever browser you have. DEA has no capture tool on purpose.
+
+A good HAR
+- Start recording before the first load, with "preserve log" on, and reload once so the first requests are in it.
+- Scroll the whole page slowly to the bottom, so lazy chunks, shaders, wasm and fonts load. Hover the main controls.
+- Visit the 2 to 5 key internal pages (nav links). Skip login, account, cart and checkout pages.
+- Response bodies must be included. A HAR without bodies decodes to nothing.
+- Export without sensitive data when the browser offers it (Chrome: "Export HAR (sanitized)"). Never sign in to an account for a capture.
+
+Commit it (a browser cannot upload files, so use the GitHub API):
+
+```
+PUT /repos/shifatmasud/dea/contents/inputs/<slug>.har
+{ "message": "HAR for <slug>", "content": "<base64 of the file>" }
+```
+
+The contents API takes files up to about 100 MB. If the HAR is bigger, gzip it (`inputs/<slug>.har.gz`), or split it into valid HAR parts under `inputs/<slug>/part-01.har ...` and pass the folder as `har`.
+
+DEA strips cookies, auth headers and tokens, never copies the HAR into the output, and replays it offline, so runtime stages make no live requests. The report says "source: HAR import".
+
+## Hard rules
+
+- Never solve, click through or bypass a Cloudflare check, a captcha or any bot check. Never turn on captcha solving, stealth or anti-bot options in any browser or service. If a check appears, stop and hand Shifat the live view. He passes it himself as a normal visitor, and then you continue the capture.
+- Public, client-side code only. Never touch login, admin, account, checkout or API endpoints. Never send credentials.
+- Output repos are private study copies. Never make them public, deploy them or redistribute them.
+- Do not touch Vercel or other Shifat projects from DEA.
+
+## Local run
+
+```
+npm ci
+node bin/dea.mjs decode https://oryzo.ai/ [--har inputs/oryzo-ai.har] [--pages /,/about] [--depth 2] [--stages split,tokens] [--json] [--publish]
+```
+
+`--json` prints one JSON result to stdout (logs go to stderr). The result also lands in `out/<slug>.result.json`.

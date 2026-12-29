@@ -1,0 +1,118 @@
+# DEA decode. Trigger contract (stable; an MCP front door can wrap it as decode / status / read):
+#   workflow_dispatch inputs: url (required), har, pages, depth, stages, repo, issue
+#   or open an issue titled "decode <url>" (optional body lines: har: inputs/x.har, pages: /,/about, depth: 2, stages: a,b)
+# Result: job summary + comment on the issue (if any) + artifact "dea-result" (result.json) + output repo <slug>-dea (private).
+name: decode
+run-name: "decode ${{ inputs.url || github.event.issue.title }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      url: { description: "Site URL, e.g. https://oryzo.ai/", required: true, type: string }
+      har: { description: "Optional HAR path in this repo, e.g. inputs/oryzo-ai.har (file, .har.gz, or folder of parts)", required: false, type: string, default: "" }
+      pages: { description: "Optional comma list of paths, e.g. /,/about", required: false, type: string, default: "" }
+      depth: { description: "Optional extra internal pages to discover (0 = only listed pages)", required: false, type: string, default: "" }
+      stages: { description: "Optional comma list of stages (default: all)", required: false, type: string, default: "" }
+      repo: { description: "Optional output repo name (default <slug>-dea)", required: false, type: string, default: "" }
+      issue: { description: "Optional issue number to comment the result on", required: false, type: string, default: "" }
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+concurrency:
+  group: decode-${{ inputs.url || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  decode:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.issue.title, 'decode ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+
+      - name: Read inputs
+        id: in
+        env:
+          EV: ${{ github.event_name }}
+          I_URL: ${{ inputs.url }}
+          I_HAR: ${{ inputs.har }}
+          I_PAGES: ${{ inputs.pages }}
+          I_DEPTH: ${{ inputs.depth }}
+          I_STAGES: ${{ inputs.stages }}
+          I_REPO: ${{ inputs.repo }}
+          I_ISSUE: ${{ inputs.issue }}
+          T: ${{ github.event.issue.title }}
+          B: ${{ github.event.issue.body }}
+          N: ${{ github.event.issue.number }}
+        run: |
+          if [ "$EV" = "issues" ]; then
+            I_URL="${T#decode }"; I_ISSUE="$N"
+            get() { printf '%s\n' "$B" | sed -n "s/^$1:[[:space:]]*//p" | head -1 | tr -d '\r'; }
+            I_HAR="$(get har)"; I_PAGES="$(get pages)"; I_DEPTH="$(get depth)"; I_STAGES="$(get stages)"; I_REPO="$(get repo)"
+          fi
+          case "$I_URL" in http*) ;; *) I_URL="https://$I_URL";; esac
+          if [ -n "$I_HAR" ] && [ ! -e "$I_HAR" ]; then echo "HAR not found: $I_HAR"; exit 2; fi
+          ARGS="--json --out out/site"
+          [ -n "$I_HAR" ] && ARGS="$ARGS --har $I_HAR"
+          [ -n "$I_PAGES" ] && ARGS="$ARGS --pages $I_PAGES"
+          [ -n "$I_DEPTH" ] && ARGS="$ARGS --depth $I_DEPTH"
+          [ -n "$I_STAGES" ] && ARGS="$ARGS --stages $I_STAGES"
+          [ -n "$I_REPO" ] && ARGS="$ARGS --repo $I_REPO"
+          { echo "url=$I_URL"; echo "issue=$I_ISSUE"; echo "args=$ARGS"; } >> "$GITHUB_OUTPUT"
+
+      - name: Comment start
+        if: steps.in.outputs.issue != ''
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh issue comment "${{ steps.in.outputs.issue }}" -R "$GITHUB_REPOSITORY" --body "DEA started: ${{ steps.in.outputs.url }}. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+      - name: Decode
+        id: run
+        env:
+          GH_TOKEN: ${{ secrets.DEA_TOKEN }}
+          DEA_OWNER: ${{ github.repository_owner }}
+        run: |
+          PUB=""; [ -n "$GH_TOKEN" ] && PUB="--publish"
+          set +e
+          node bin/dea.mjs decode "${{ steps.in.outputs.url }}" ${{ steps.in.outputs.args }} $PUB > result.json
+          code=$?
+          set -e
+          [ -s result.json ] || echo '{"status":"failed","exitCode":'$code',"repo":null}' > result.json
+          [ -z "$GH_TOKEN" ] && echo "::warning::DEA_TOKEN secret missing: output kept as the dea-output artifact, no repo pushed."
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: dea-result, path: result.json, retention-days: 30 }
+
+      - name: Upload output (when no repo was pushed)
+        if: always() && env.HAS_TOKEN != 'true'
+        env: { HAS_TOKEN: "${{ secrets.DEA_TOKEN != '' }}" }
+        uses: actions/upload-artifact@v4
+        with: { name: dea-output, path: out/site, retention-days: 7, if-no-files-found: ignore }
+
+      - name: Summary and comment
+        if: always()
+        env: { GH_TOKEN: "${{ github.token }}", ISSUE: "${{ steps.in.outputs.issue }}" }
+        run: |
+          [ -s result.json ] || echo '{"status":"failed","repo":null,"stages":[]}' > result.json
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("result.json","utf8"));
+            const run = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+            const rows = (r.stages||[]).map(s => `| ${s.stage} | ${s.status} | ${(s.reason||"").replace(/\|/g,"/").slice(0,120)} |`).join("\n");
+            const md = `## DEA result\n\n<!-- dea-result ${JSON.stringify({status:r.status,exitCode:r.exitCode,repo:r.repo,source:r.source,slug:r.slug,run})} -->\n\n- status: **${r.status}** (exit ${r.exitCode})\n- site: ${r.site||""}\n- source: ${r.source||""}\n- repo: ${r.repo||"none (see artifact dea-output)"}\n- run: ${run}\n\n| stage | status | note |\n|---|---|---|\n${rows}\n`;
+            require("fs").writeFileSync("summary.md", md);'
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ISSUE" ]; then gh issue comment "$ISSUE" -R "$GITHUB_REPOSITORY" --body-file summary.md; fi
+
+      - name: Fail on hard failure
+        if: steps.run.outputs.code == '20' || steps.run.outputs.code == '30' || steps.run.outputs.code == '1'
+        run: exit 1
