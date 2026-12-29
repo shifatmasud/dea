@@ -70,23 +70,26 @@ jobs:
 
       - name: Comment start
         if: steps.in.outputs.issue != ''
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh issue comment "${{ steps.in.outputs.issue }}" -R "$GITHUB_REPOSITORY" --body "DEA started: ${{ steps.in.outputs.url }}. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+        env: { GH_TOKEN: "${{ github.token }}", ISSUE: "${{ steps.in.outputs.issue }}", URL: "${{ steps.in.outputs.url }}" }
+        run: |
+          gh issue comment "$ISSUE" -R "$GITHUB_REPOSITORY" --body "DEA started: $URL. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
       - name: Decode
         id: run
         env:
           GH_TOKEN: ${{ secrets.DEA_TOKEN }}
           DEA_OWNER: ${{ github.repository_owner }}
+          URL: ${{ steps.in.outputs.url }}
+          ARGS: ${{ steps.in.outputs.args }}
         run: |
           PUB=""; [ -n "$GH_TOKEN" ] && PUB="--publish"
           set +e
-          node bin/dea.mjs decode "${{ steps.in.outputs.url }}" ${{ steps.in.outputs.args }} $PUB > result.json
+          node bin/dea.mjs decode "$URL" $ARGS $PUB > result.json
           code=$?
           set -e
           [ -s result.json ] || echo '{"status":"failed","exitCode":'$code',"repo":null}' > result.json
           [ -z "$GH_TOKEN" ] && echo "::warning::DEA_TOKEN secret missing: output kept as the dea-output artifact, no repo pushed."
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+          { echo "code=$code"; echo "pub=$([ -n "$PUB" ] && echo true || echo false)"; } >> "$GITHUB_OUTPUT"
 
       - name: Upload result
         if: always()
@@ -94,8 +97,7 @@ jobs:
         with: { name: dea-result, path: result.json, retention-days: 30 }
 
       - name: Upload output (when no repo was pushed)
-        if: always() && env.HAS_TOKEN != 'true'
-        env: { HAS_TOKEN: "${{ secrets.DEA_TOKEN != '' }}" }
+        if: always() && steps.run.outputs.pub != 'true'
         uses: actions/upload-artifact@v4
         with: { name: dea-output, path: out/site, retention-days: 7, if-no-files-found: ignore }
 
