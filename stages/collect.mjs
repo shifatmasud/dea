@@ -11,6 +11,7 @@ import { replayHandler } from '../lib/har.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
+const ASSET_TYPES = new Set(['image', 'font', 'media', 'fetch', 'xhr', 'other', 'texttrack', 'manifest']);
 const SKIP_HOSTS = /(google-analytics|googletagmanager|doubleclick|facebook\.net|hotjar|segment\.(io|com)|cloudflareinsights|clarity\.ms|sentry|intercom|hs-scripts|hubspot|plausible|posthog|mixpanel|amplitude|recaptcha|challenges\.cloudflare|hcaptcha|turnstile)/i;
 
 function instrument() {
@@ -236,19 +237,23 @@ export async function collect(cfg, out, opts = {}) {
           const req = r.request(); const u = r.url(); const h = r.headers(); const type = req.resourceType();
           const ct = h['content-type'] || '';
           reqs.push({ t: Date.now() - t0, status: r.status(), type, method: req.method(), len: +(h['content-length'] || 0), ct: ct.slice(0, 50), url: u.slice(0, 500) });
+          if (req.method() === 'GET' && r.status() === 206 && /^https?:/.test(u)) { manifest.later ||= []; if (!manifest.later.includes(u)) manifest.later.push(u); return; } // range piece: the assets stage fetches it whole
           if (req.method() !== 'GET' || !/^https?:/.test(u) || r.status() < 200 || r.status() >= 300) return;
           if (type === 'document' && req.frame() === page.mainFrame() && !docStatus) { docStatus = r.status(); docHeaders = h; }
           if (manifest.files[u]) return;
           if (SKIP_HOSTS.test(new URL(u).hostname)) { if (!manifest.thirdParty.includes(u)) manifest.thirdParty.push(u); return; }
-          const keep = (KEEP_TYPES.has(type) && KEEP_CT.test(ct)) || type === 'script' || type === 'stylesheet' || /\.(m?js|css|wasm|map|glsl|frag|vert|wgsl)(\?|$)/i.test(u);
-          if (!keep || type === 'document') return;
+          const code = (KEEP_TYPES.has(type) && KEEP_CT.test(ct)) || type === 'script' || type === 'stylesheet' || /\.(m?js|css|wasm|map|glsl|frag|vert|wgsl)(\?|$)/i.test(u);
+          // Assets (images, fonts, media, models, binary fetches) are kept too, so the output can be built and deployed as a working copy.
+          const asset = !code && cfg.assets !== false && ASSET_TYPES.has(type);
+          if ((!code && !asset) || type === 'document') return;
           if (+(h['content-length'] || 0) > cfg.maxAssetMB * 1e6) { manifest.skipped.push({ url: u, why: 'too big' }); return; }
           pending.push(r.buffer().then((buf) => {
             if (manifest.files[u] || buf.length > cfg.maxAssetMB * 1e6) return;
+            if (asset) { const total = Object.values(manifest.files).reduce((a, f) => a + f.bytes, 0); if (total + buf.length > (cfg.maxTotalAssetMB ?? 500) * 1e6) { manifest.skipped.push({ url: u, why: 'total size cap' }); return; } }
             const rel = path.join('source', 'shipped', urlToRel(u));
             write(path.join(out, rel), buf);
-            manifest.files[u] = { path: rel, type, ct, bytes: buf.length, sourcemapHeader: h['sourcemap'] || h['x-sourcemap'] || '', firstParty: new URL(u).origin === origin || new URL(u).hostname.endsWith('.' + new URL(origin).hostname.replace(/^www\./, '')) };
-          }).catch(() => {}));
+            manifest.files[u] = { path: rel, type, ct, bytes: buf.length, sourcemapHeader: h['sourcemap'] || h['x-sourcemap'] || '', firstParty: new URL(u).origin === origin || new URL(u).hostname.endsWith('.' + new URL(origin).hostname.replace(/^www\./, '')), ...(asset ? { asset: true } : {}) };
+          }).catch(() => { if (asset) { manifest.later ||= []; if (!manifest.later.includes(u)) manifest.later.push(u); } })); // Chrome keeps no body for streamed media: the assets stage fetches it
         });
         await page.setViewport({ width: vp.width, height: vp.height, deviceScaleFactor: vp.deviceScaleFactor || 1, isMobile: !!vp.isMobile, hasTouch: !!vp.hasTouch });
         if (vp.isMobile) await page.setUserAgent('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36');

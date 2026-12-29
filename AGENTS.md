@@ -34,7 +34,7 @@ Inputs
 - `har`: path in this repo, such as `inputs/<slug>.har`. It can be `.har.gz` or a folder of parts.
 - `pages`: comma list of paths. Default: `/` plus the config.
 - `depth`: extra internal pages to discover. `0` means only the listed pages.
-- `stages`: comma list from `collect, sourcemaps, detect, split, tokens, webgpu, wasm, workers, audio, canvas, dom, report, publish`. Default: all.
+- `stages`: comma list from `collect, assets, sourcemaps, detect, split, tokens, webgpu, wasm, workers, audio, canvas, dom, site, report, publish`. Default: all.
 - `repo`: output repo name. Default: `<slug>-dea`.
 - `issue`: issue number to comment on.
 
@@ -98,3 +98,10 @@ node bin/dea.mjs decode https://oryzo.ai/ [--har inputs/oryzo-ai.har] [--pages /
 ```
 
 `--json` prints one JSON result to stdout (logs go to stderr). The result also lands in `out/<slug>.result.json`.
+
+## Deployable output
+Every output repo is created private and stays private (publish re-checks and forces private). It is also a static site project at its root:
+- `package.json` with `dev`, `build`, `preview`. `npm install && npm run build` writes `dist/` (no dependencies).
+- `vercel.json`: framework none, build `npm run build`, output `dist`. Shifat imports the repo into Vercel himself. Agents never touch Vercel.
+- The `assets` stage saves images, fonts, media and lazy files (workers, wasm) the page needs; the `site` stage writes the project files and test-builds once.
+- `serve-local.mjs` stays as a fallback preview.

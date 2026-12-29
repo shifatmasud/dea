@@ -11,6 +11,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { loadConfig, log, stage, writeJSON, readJSON } from '../lib/util.mjs';
 import { collect } from '../stages/collect.mjs';
+import { assets } from '../stages/assets.mjs';
+import { site } from '../stages/site.mjs';
 import { sourcemaps } from '../stages/sourcemaps.mjs';
 import { detect } from '../stages/detect.mjs';
 import { split } from '../stages/split.mjs';
@@ -21,8 +23,8 @@ import { publish } from '../stages/publish.mjs';
 import { loadHar, harToSource } from '../lib/har.mjs';
 import { writeAgentFiles } from '../lib/agent.mjs';
 
-const ALL = ['collect', 'sourcemaps', 'detect', 'split', 'tokens', 'webgpu', 'wasm', 'workers', 'audio', 'canvas', 'dom', 'report', 'publish'];
-const TIMEOUT_MIN = { collect: 0, sourcemaps: 10, detect: 2, split: 20, tokens: 5, webgpu: 2, wasm: 10, workers: 5, audio: 2, canvas: 2, dom: 2, report: 2, publish: 15 };
+const ALL = ['collect', 'assets', 'sourcemaps', 'detect', 'split', 'tokens', 'webgpu', 'wasm', 'workers', 'audio', 'canvas', 'dom', 'site', 'report', 'publish'];
+const TIMEOUT_MIN = { collect: 0, assets: 20, site: 6, sourcemaps: 10, detect: 2, split: 20, tokens: 5, webgpu: 2, wasm: 10, workers: 5, audio: 2, canvas: 2, dom: 2, report: 2, publish: 15 };
 
 function args(argv) {
   const a = { _: [] };
@@ -85,11 +87,13 @@ async function main() {
   if (har) dedupeFiles(out);
   if (!fs.existsSync(path.join(out, 'source', 'manifest.json'))) { log('nothing collected; writing report only'); }
   else {
+    await run('assets', () => assets(out, cfg, { har }));
     await run('sourcemaps', () => sourcemaps(out));
     await run('detect', () => detect(out));
     await run('split', () => split(out));
     await run('tokens', () => tokens(out, cfg));
     for (const t of ['webgpu', 'wasm', 'workers', 'audio', 'canvas', 'dom']) await run(t, () => tech[t](out));
+    await run('site', () => site(out, cfg));
   }
   if (har) results.unshift({ stage: 'source', ok: true, status: 'done', note: 'source: HAR import (secrets stripped; replayed offline, no live requests)', entries: har.entries });
   await run('report', () => { report(out, cfg, results); return writeAgentFiles(out, cfg, results); });
