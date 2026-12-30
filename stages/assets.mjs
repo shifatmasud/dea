@@ -6,9 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJSON, writeJSON, write, urlToRel, log, BLOCKED_PATH } from '../lib/util.mjs';
+import { extractAssetRefs, validateAssetBytes } from '../lib/discover.mjs';
 
-const ASSET_EXT = 'png|jpe?g|webp|avif|gif|svg|ico|ktx2?|basis|glb|gltf|bin|buf|hdr|exr|riv|json|wasm|mp4|webm|mov|m4a|mp3|ogg|wav|woff2?|ttf|otf|eot|m?js|css|drc|ply|obj|fbx|usdz|lottie|atlas|fnt|vtt|csv|txt|glsl|frag|vert|wgsl';
-const RE_STR = new RegExp(`["'\`(]\\s*((?:https?:)?(?:\\/\\/[\\w.-]+)?\\.{0,2}\\/[^"'\`()\\s<>{}$]+?\\.(?:${ASSET_EXT}))(?:[?#][^"'\`()\\s<>]*)?\\s*["'\`)]`, 'gi');
 
 export async function assets(out, cfg, { har } = {}) {
   const mp = path.join(out, 'source', 'manifest.json');
@@ -28,13 +27,21 @@ export async function assets(out, cfg, { har } = {}) {
   // Scan saved text: pages, first-party JS/CSS/JSON. Files found by the scan are scanned too (a worker that loads a wasm).
   const isText = (u, f) => (f.firstParty !== false && /(javascript|ecmascript|css|json|html|svg)/i.test(f.ct || '')) || /\.(m?js|css|json)(\?|$)/i.test(u);
   const kindOf = (u, f) => (/css/.test(f.ct || '') || /\.css(\?|$)/.test(u) ? 'css' : 'js');
+  const missedList = [];
+  const noteMissed = (entry) => { if (missedList.length < 200) missedList.push(entry); };
   const scan = (items) => {
     for (const [u, rel, kind] of items) {
       let s; try { const b = fs.readFileSync(path.join(out, rel)); if (b.length > 30e6) continue; s = b.toString('utf8'); } catch (e) { continue; }
-      for (const m of s.matchAll(RE_STR)) {
-        const ref = m[1];
+      const { refs, bases, missedTemplates } = extractAssetRefs(s);
+      for (const t of missedTemplates) noteMissed({ pattern: t, from: u, reason: 'unresolved-template' });
+      for (const { ref } of refs) {
         if (/^(https?:)?\/\//.test(ref) || ref.startsWith('/')) consider(new URL(ref, man.origin).href, 'scan');
-        else if (kind !== 'html') consider(new URL(ref, u).href, 'scan'); // ./x.js in a module or url(../x.png) in CSS: relative to the file
+        else {
+          // ./x.js in a module, url(../x.png) in CSS, bare terrain/pebbles.ktx2 in a bundle:
+          // relative to the containing file, plus each base constant the file defines (/assets/ + ref).
+          consider(new URL(ref, u).href, 'scan');
+          if (kind === 'js') for (const base of bases) consider(new URL(base + ref, man.origin).href, 'scan-base');
+        }
       }
     }
   };
@@ -42,7 +49,7 @@ export async function assets(out, cfg, { har } = {}) {
   const maxN = cfg.maxScanAssets ?? 800, cap = (cfg.maxAssetMB || 25) * 1e6;
   let budget = (cfg.maxTotalAssetMB ?? 500) * 1e6 - Object.values(man.files).reduce((a, f) => a + f.bytes, 0);
   let list = [...want.keys()].slice(0, maxN);
-  let got = 0, missing = 0, tooBig = 0;
+  let got = 0, missing = 0, tooBig = 0, invalid = 0;
   const save = (u, buf, ct, why) => {
     const rel = path.join('source', 'shipped', urlToRel(u));
     write(path.join(out, rel), buf);
@@ -50,24 +57,26 @@ export async function assets(out, cfg, { har } = {}) {
     have.add(u); budget -= buf.length; got++;
   };
   const one = async (u) => {
-    if (budget <= 0) return;
+    if (budget <= 0) { noteMissed({ url: u, why: want.get(u), reason: 'budget' }); return; }
     const why = want.get(u);
     if (har) {
-      const rec = har.map.get(u); if (!rec || rec.status === 206) { missing++; return; }
-      if (rec.body.length > cap) { tooBig++; return; }
+      const rec = har.map.get(u); if (!rec || rec.status === 206) { missing++; noteMissed({ url: u, why, reason: 'har-missing' }); return; }
+      if (rec.body.length > cap) { tooBig++; noteMissed({ url: u, why, reason: 'too-big' }); return; }
+      if (validateAssetBytes(u, rec.body) === false) { invalid++; noteMissed({ url: u, why, reason: 'invalid-bytes' }); return; }
       return save(u, rec.body, rec.ct, why);
     }
     const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 30000);
     try {
       const r = await fetch(u, { signal: ac.signal, redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0 (DEA private study)', referer: man.origin } });
-      if (!r.ok || new URL(r.url).origin !== new URL(u).origin) { missing++; return; }
+      if (!r.ok || new URL(r.url).origin !== new URL(u).origin) { missing++; noteMissed({ url: u, why, reason: 'not-found-' + r.status }); return; }
       const ct = r.headers.get('content-type') || '';
-      if (/text\/html/.test(ct) && !/\.html?$/i.test(u)) { missing++; return; } // SPA fallback page, not the asset
-      if (+(r.headers.get('content-length') || 0) > cap) { tooBig++; return; }
+      if (/text\/html/.test(ct) && !/\.html?$/i.test(u)) { missing++; noteMissed({ url: u, why, reason: 'html-fallback' }); return; } // SPA fallback page, not the asset
+      if (+(r.headers.get('content-length') || 0) > cap) { tooBig++; noteMissed({ url: u, why, reason: 'too-big' }); return; }
       const buf = Buffer.from(await r.arrayBuffer());
-      if (buf.length > cap) { tooBig++; return; }
+      if (buf.length > cap) { tooBig++; noteMissed({ url: u, why, reason: 'too-big' }); return; }
+      if (validateAssetBytes(u, buf) === false) { invalid++; noteMissed({ url: u, why, reason: 'invalid-bytes' }); return; }
       save(u, buf, ct, why);
-    } catch (e) { missing++; } finally { clearTimeout(t); }
+    } catch (e) { missing++; noteMissed({ url: u, why, reason: 'fetch-error' }); } finally { clearTimeout(t); }
   };
   const done = new Set();
   for (let round = 0; round < 4 && list.length; round++) {
@@ -78,7 +87,8 @@ export async function assets(out, cfg, { har } = {}) {
     list = [...want.keys()].filter((u) => !done.has(u)).slice(0, Math.max(0, maxN - done.size));
   }
   delete man.later;
+  man.assetsMissed = missedList;
   writeJSON(mp, man);
-  log(`assets: ${want.size} candidates, ${got} saved, ${missing} not found, ${tooBig} too big`);
-  return { status: 'done', candidates: want.size, saved: got, notFound: missing, tooBig, note: want.size > maxN ? `capped at ${maxN}` : undefined };
+  log(`assets: ${want.size} candidates, ${got} saved, ${missing} not found, ${tooBig} too big, ${invalid} invalid bytes`);
+  return { status: 'done', candidates: want.size, saved: got, notFound: missing, tooBig, invalid, missed: missedList.length, note: want.size > maxN ? `capped at ${maxN}` : undefined };
 }

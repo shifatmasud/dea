@@ -16,5 +16,8 @@
     "prettier": "^3.4.2",
     "puppeteer": "^23.11.1",
     "wabt": "^1.0.39"
+  },
+  "scripts": {
+    "test": "node --test test/discover.test.mjs"
   }
 }

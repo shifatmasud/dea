@@ -2,12 +2,14 @@
 // Saves: page HTML (as served + rendered DOM), every shipped JS/CSS/wasm/json/font-css response,
 // response headers, runtime report (network, console, WebGL, perf), compiled shaders,
 // screenshots, and a computed-style sample for the tokens stage.
-// Public, unauthenticated GETs only. No forms, no clicks on buttons, no login.
+// Public, unauthenticated GETs only. No forms, no login. Safe clicks: allowlist-only disclosure/tab/menu
+// controls (lib/discover.mjs isSafeClick) — never submit/purchase/delete/logout/auth/external.
 import puppeteer from 'puppeteer';
 import fs from 'node:fs';
 import path from 'node:path';
 import { log, mkdir, write, writeJSON, readJSON, urlToRel, BLOCKED_PATH } from '../lib/util.mjs';
 import { replayHandler } from '../lib/har.mjs';
+import { parseRobots, robotsAllows, normalizePageUrl, isSafeClick } from '../lib/discover.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
@@ -189,6 +191,32 @@ async function hoverAround(page, n) {
   for (const [x, y] of boxes) { await page.mouse.move(x, y, { steps: 2 }).catch(() => {}); await new Promise((r) => setTimeout(r, 120)); }
 }
 
+
+// Click allowlist-only disclosure/tab/accordion/menu controls so lazy panels and chunks load.
+// Descriptors are gathered in-page; the decision is the pure, tested isSafeClick. If a click
+// navigates anyway, go back. Every click is recorded in the manifest.
+const CLICK_SELECTOR = 'summary,[role="tab"],[aria-expanded],[aria-haspopup],button';
+async function safeClickAround(page, max) {
+  const descriptors = await page.evaluate((sel) => [...document.querySelectorAll(sel)].map((e, i) => {
+    const r = e.getBoundingClientRect();
+    return { i, tag: e.tagName.toLowerCase(), type: e.getAttribute('type') || '', role: e.getAttribute('role') || '',
+      text: (e.innerText || e.getAttribute('aria-label') || '').trim().slice(0, 80),
+      ariaExpanded: e.getAttribute('aria-expanded'), ariaHasPopup: e.getAttribute('aria-haspopup'),
+      ariaControls: e.getAttribute('aria-controls') || '', href: e.getAttribute('href') || '',
+      inForm: !!e.closest('form'), disabled: !!e.disabled, visible: r.width > 0 && r.height > 0 };
+  }), CLICK_SELECTOR).catch(() => []);
+  const clicked = [];
+  for (const d of descriptors.filter(isSafeClick).slice(0, max)) {
+    const before = page.url();
+    const ok = await page.evaluate((sel, i) => { const e = document.querySelectorAll(sel)[i]; if (!e) return false; e.scrollIntoView({ block: 'center' }); e.click(); return true; }, CLICK_SELECTOR, d.i).catch(() => false);
+    if (!ok) continue;
+    await new Promise((r) => setTimeout(r, 450));
+    if (page.url() !== before) await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+    clicked.push({ text: d.text, tag: d.tag, role: d.role || undefined });
+  }
+  return clicked;
+}
+
 // Rendered DOM including open shadow roots, plus same-origin iframe documents.
 function deepSnapshot() {
   const comps = new Set(); let shadows = 0;
@@ -211,17 +239,26 @@ export async function collect(cfg, out, opts = {}) {
       // WebGPU on a GPU-less runner: try Dawn's SwiftShader (Vulkan) adapter. If none appears, WGSL is still extracted statically.
       '--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-webgpu-adapter=swiftshader', '--use-vulkan=swiftshader', '--disable-vulkan-surface'],
   });
-  const queue = [...new Set([...cfg.pages.map((p) => new URL(p, cfg.url).href), ...((prev && prev.pendingNext) || [])])];
+  const queue = [...new Set([...cfg.pages.map((p) => new URL(p, cfg.url).href), ...((prev && prev.pendingNext) || [])])].map((url) => ({ url, depth: 0 }));
+  const queued = new Set(queue.map((q) => q.url));
   const seen = new Set(opts.har ? [] : Object.keys(manifest.pages));
   let discovered = 0;
+  // robots.txt respected in live mode (HAR replay makes no live requests).
+  let robots = [];
+  if (!opts.har && cfg.robots !== false) {
+    try { const r = await fetch(origin + '/robots.txt', { headers: { 'user-agent': 'Mozilla/5.0 (DEA private study)' } }); if (r.ok) robots = parseRobots(await r.text()); } catch (e) {}
+  }
+  const maxDepth = cfg.crawlDepth ?? 3;
   const maxPages = cfg.maxPages || 12;
   try {
     for (let qi = 0; qi < queue.length; qi++) {
-      const pageUrl = queue[qi];
+      const { url: pageUrl, depth } = queue[qi];
+      if (qi > 0 && !opts.har) await new Promise((r) => setTimeout(r, cfg.crawlDelayMs ?? 400)); // polite rate limit
       if (seen.has(pageUrl)) continue;
       if (seen.size >= maxPages || Date.now() > deadline) { manifest.pending.push(pageUrl); continue; }
       seen.add(pageUrl);
       if (BLOCKED_PATH.test(new URL(pageUrl).pathname)) { manifest.skipped.push({ url: pageUrl, why: 'blocked path (auth/account/admin)' }); continue; }
+      if (!robotsAllows(robots, new URL(pageUrl).pathname)) { manifest.skipped.push({ url: pageUrl, why: 'robots.txt disallow' }); continue; }
       const tag = pageTag(pageUrl, origin);
       for (const [vpName, vp] of Object.entries(cfg.viewports)) {
         log(`collect ${pageUrl} @ ${vpName}`);
@@ -290,6 +327,11 @@ export async function collect(cfg, out, opts = {}) {
         // Back to top then bottom once more, to trigger lazy sections and chunks.
         await page.evaluate(async () => { for (const y of [0, document.documentElement.scrollHeight]) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 700)); } }).catch(() => {});
         await hoverAround(page, 15);
+        if (cfg.safeClicks !== false && vpName === Object.keys(cfg.viewports)[0]) {
+          const clicked = await safeClickAround(page, cfg.maxSafeClicks ?? 12);
+          if (clicked.length) (manifest.safeClicks ||= []).push({ url: pageUrl, clicked });
+          await new Promise((r) => setTimeout(r, 600));
+        }
         const rendered = await page.content().catch(() => '');
         write(path.join(dir, 'rendered.html'), rendered);
         const deep = await page.evaluate(deepSnapshot).catch(() => ({ shadows: 0, components: [], frames: [] }));
@@ -326,12 +368,13 @@ export async function collect(cfg, out, opts = {}) {
         if (tech.wgsl && tech.wgsl.length) writeJSON(path.join(dir, 'wgsl_runtime.json'), tech.wgsl);
         delete tech.wgsl;
         writeJSON(path.join(dir, 'tech.json'), tech);
-        // Discover a few more same-origin pages from the first page only.
-        if (qi === 0 && vpName === Object.keys(cfg.viewports)[0] && cfg.discover > 0) {
-          const cand = [...new Set((dom.links || []).map((h) => { const x = new URL(h); x.hash = ''; x.search = ''; return x.href; }))]
-            .filter((h) => !seen.has(h) && !queue.includes(h) && !BLOCKED_PATH.test(new URL(h).pathname) && !/\.(pdf|zip|png|jpe?g|mp4|webm|svg|gif)$/i.test(h));
-          for (const h of cand) { if (discovered >= cfg.discover) break; queue.push(h); discovered++; }
-          manifest.linksSeen = cand.length;
+        // BFS crawl: discover same-origin pages from every visited page, capped by
+        // cfg.discover (extra page count), crawlDepth, robots, and blocked paths.
+        if (vpName === Object.keys(cfg.viewports)[0] && cfg.discover > 0 && depth < maxDepth) {
+          const cand = [...new Set((dom.links || []).map((h) => normalizePageUrl(h, origin)).filter(Boolean))]
+            .filter((h) => !seen.has(h) && !queued.has(h) && !BLOCKED_PATH.test(new URL(h).pathname) && robotsAllows(robots, new URL(h).pathname));
+          manifest.linksSeen = (manifest.linksSeen || 0) + cand.length;
+          for (const h of cand) { if (discovered >= cfg.discover) break; queue.push({ url: h, depth: depth + 1 }); queued.add(h); discovered++; }
         }
         } catch (e) {
           log(`collect error ${pageUrl} @ ${vpName}: ${e.message}`);

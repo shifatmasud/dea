@@ -33,7 +33,7 @@ Inputs
 - `url` (required).
 - `har`: path in this repo, such as `inputs/<slug>.har`. It can be `.har.gz` or a folder of parts.
 - `pages`: comma list of paths. Default: `/` plus the config.
-- `depth`: extra internal pages to discover. `0` means only the listed pages.
+- `depth`: extra internal pages to BFS-crawl from links on every visited page (same-origin, robots.txt respected, rate-limited, depth-capped). `0` means only the listed pages. Collect also safe-clicks allowlist-only disclosure/tab/accordion/menu controls to load lazy panels — never submit/purchase/delete/logout/auth/external. The assets stage scans bundles for lazy assets (bare relative, base-constant templates, concat, dynamic import, workers, wasm/ktx2/fonts/media), byte-validates known formats, and records missed assets with reasons in the manifest.
 - `stages`: comma list from `collect, assets, sourcemaps, detect, split, tokens, webgpu, wasm, workers, audio, canvas, dom, site, report, publish`. Default: all.
 - `repo`: output repo name. Default: `<slug>-dea`.
 - `issue`: issue number to comment on.
