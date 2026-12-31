@@ -50,7 +50,16 @@ const fullHosts = [...fileHosts].filter((h) => !SKIP.test(h) && (!seenByHost.has
 // Replacement pairs, longest first. JSON-escaped forms too (https:\/\/host\/).
 const pairs = [];
 const add = (from, to) => { pairs.push([from, to]); pairs.push([from.replace(/\//g, '\\/'), to.replace(/\//g, '\\/')]); };
-for (const h of fullHosts) { add(`https://${h}/`, `/_ext/${h}/`); add(`//${h}/`, `/_ext/${h}/`); }
+for (const h of fullHosts) {
+  add(`https://${h}/`, `/_ext/${h}/`); add(`//${h}/`, `/_ext/${h}/`);
+  // Bare host as a code base (CDN="https://cdn.test" + "/assets/...", #34):
+  // no trailing slash in the literal, so the slash pairs above never match.
+  // Quote-terminated only, so a longer host sharing the prefix is untouched.
+  for (const q of ['"', "'", '`']) {
+    add(`${q}https://${h}${q}`, `${q}/_ext/${h}${q}`);
+    add(`${q}http://${h}${q}`, `${q}/_ext/${h}${q}`);
+  }
+}
 for (const u of Object.keys(man.files)) {
   const x = new URL(u); if (isOwn(x) || fullHosts.includes(x.hostname) || SKIP.test(u)) continue;
   const to = '/' + distPath(u).split('/').map(encodeURIComponent).join('/');
@@ -120,6 +129,7 @@ function put(rel, buf, src) {
 
 // Files: prefer the URL without a query when two share a path.
 const entries = Object.entries(man.files).sort(([a], [b]) => (a.includes('?') ? 1 : 0) - (b.includes('?') ? 1 : 0));
+const aliasCandidates = [];
 for (const [u, f] of entries) {
   if (SKIP.test(u)) continue;
   const src = path.join(ROOT, f.path);
@@ -130,6 +140,18 @@ for (const [u, f] of entries) {
     if (r !== s) { buf = Buffer.from(r); nRewritten++; }
   }
   put(distPath(u), buf, u);
+  // CDN alias candidate (#34 lusion.co): code that gates its CDN base on
+  // the production hostname falls back to root-relative paths on the copy
+  // (CDN="" + "/assets/projects/..."), while the captured files mirror
+  // under /_ext/<host>/. Remember the root path; alias after pages, only
+  // where that path is still free, so own files/pages always win.
+  const x = new URL(u);
+  if (!isOwn(x)) {
+    let p; try { p = decodeURIComponent(x.pathname); } catch (e) { p = x.pathname; }
+    const alias = safe(p);
+    if (alias && !alias.endsWith('/') && alias !== 'index.html' && alias !== '404.html' && alias !== 'robots.txt')
+      aliasCandidates.push([alias, buf, u]);
+  }
 }
 // Pages last, so a page always wins its own index.html.
 for (const [u, p] of Object.entries(man.pages)) {
@@ -157,6 +179,10 @@ if (!written.has('index.html') && man.url) {
     }
   } catch (e) {}
 }
+// Root aliases for mirrored CDN files (see aliasCandidates): first host
+// wins a free path, own-origin files and pages already written win theirs.
+let nAliased = 0;
+for (const [alias, buf, u] of aliasCandidates) if (!written.has(alias) && put(alias, buf, u + ' (root alias)')) nAliased++;
 if (!written.has('404.html') && written.has('index.html')) fs.copyFileSync(path.join(OUT, 'index.html'), path.join(OUT, '404.html'));
 fs.writeFileSync(path.join(OUT, 'robots.txt'), 'User-agent: *\nDisallow: /\n');
-console.log(`dist/: ${Object.keys(man.pages).length} page(s), ${nFiles} files, ${(nBytes / 1e6).toFixed(1)} MB, ${nRewritten} files rewritten to local paths, ${fullHosts.length} third-party host(s) mirrored under /_ext${nSkipped ? `, ${nSkipped} skipped` : ''}.`);
+console.log(`dist/: ${Object.keys(man.pages).length} page(s), ${nFiles} files, ${(nBytes / 1e6).toFixed(1)} MB, ${nRewritten} files rewritten to local paths, ${fullHosts.length} third-party host(s) mirrored under /_ext${nAliased ? `, ${nAliased} CDN file(s) aliased at root path` : ''}${nSkipped ? `, ${nSkipped} skipped` : ''}.`);
