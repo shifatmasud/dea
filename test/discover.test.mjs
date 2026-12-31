@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick, runtimeRequestDiff, detectLoaderStall, classifyWebGL2, isStartControl, startClickPoints, secondStageVerdict } from '../lib/discover.mjs';
+import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick, runtimeRequestDiff, detectLoaderStall, classifyWebGL2, isStartControl, startClickPoints, secondStageVerdict, shouldProbeStartScreen } from '../lib/discover.mjs';
 
 const refs = (s) => extractAssetRefs(s).refs.map((r) => r.ref);
 
@@ -250,6 +250,24 @@ test('start-screen controls + canvas probe points (messenger Begin)', () => {
   assert.equal(isStartControl({ tag: 'div', text: '', cls: 'restart-icon', visible: true }), false);
   const pts = startClickPoints(1280, 800);
   assert.deepEqual(pts[0], { x: 640, y: 696, label: 'lower-center' });
+});
+
+test('start-screen gate: no-start-button websites skip canvas probing', () => {
+  // Plain website: no canvas, no DOM start control.
+  assert.equal(shouldProbeStartScreen({ canvases: 0, textLength: 4000, visibleLinks: 20, visibleControls: 20, scrollRatio: 4 }).probe, false);
+  // Normal website with a WebGL hero canvas: nav, copy, links, scrollable.
+  // Must skip fast instead of probing the hero for up to the full budget.
+  const hero = shouldProbeStartScreen({ canvases: 1, contexts: 1, draws: 500, canvasCoverage: 1, textLength: 2500, visibleLinks: 12, visibleControls: 14, scrollRatio: 3.5 });
+  assert.equal(hero.probe, false, JSON.stringify(hero));
+  // Fullscreen hero background but a real scrollable page under it: still a website.
+  assert.equal(shouldProbeStartScreen({ canvases: 1, contexts: 1, canvasCoverage: 1, textLength: 180, visibleLinks: 2, visibleControls: 2, scrollRatio: 2.4 }).probe, false);
+  // Messenger-like: fullscreen canvas, almost no DOM text/links, no scroll.
+  const game = shouldProbeStartScreen({ canvases: 1, contexts: 1, draws: 500, canvasCoverage: 1, textLength: 40, visibleLinks: 0, visibleControls: 0, scrollRatio: 1 });
+  assert.equal(game.probe, true, JSON.stringify(game));
+  // Loader/spinner over a mostly-canvas page still counts as start-screen evidence.
+  assert.equal(shouldProbeStartScreen({ canvases: 1, contexts: 1, canvasCoverage: 0.6, spinner: true, textLength: 60, visibleLinks: 0, visibleControls: 0, scrollRatio: 1 }).probe, true);
+  // A real DOM Begin/Start control always probes, even on a content page.
+  assert.equal(shouldProbeStartScreen({ hasDomStart: true, canvases: 0, textLength: 5000, visibleLinks: 30, visibleControls: 30, scrollRatio: 5 }).probe, true);
 });
 
 test('second-stage verdict: title-only is not gameplay', () => {
