@@ -147,3 +147,22 @@ test('fixture: title screen with missed Begin + unresolved stage-2 templates sta
   assert.equal(man.assetClosure?.captured, false, JSON.stringify(man.assetClosure));
   assert.ok((man.assetClosure?.unresolvedTemplates || 0) >= 1, JSON.stringify(man.assetClosure));
 });
+
+test('auto-start evidence: failed post-cycle snapshot falls back to last good observation, not zeros', async () => {
+  const { autoStartEvidence } = await import('../lib/discover.mjs');
+  // Issue #28 Townscaper: post-cycle pageSignals evaluate failed, catch
+  // returned canvases=0/no counters => negative deltas => false rejection.
+  const before = { canvases: 1, canvasCoverage: 1, frames: 223, draws: 5077, spinner: false, loaderHidden: true };
+  const lastGood = { canvases: 1, canvasCoverage: 1, frames: 260, draws: 6100, spinner: false, loaderHidden: true };
+  const ev = autoStartEvidence({ before, after: null, lastGood });
+  assert.equal(ev.snapshotUnavailable, true);
+  assert.equal(ev.canvases, 1); assert.equal(ev.canvasCoverage, 1);
+  assert.ok(ev.framesDelta >= 10 && ev.drawsDelta >= 30, JSON.stringify(ev));
+  assert.equal(autoStartVerdict({ ...TOWN, ...ev }).autoStart, true);
+  // A real post-cycle snapshot still wins over lastGood (spinner appeared).
+  const ev2 = autoStartEvidence({ before, after: { ...lastGood, spinner: true }, lastGood });
+  assert.equal(ev2.spinner, true); assert.equal(ev2.snapshotUnavailable, false);
+  // No lastGood either: zeros, verdict blocks (never invent evidence).
+  const ev3 = autoStartEvidence({ before, after: null, lastGood: null });
+  assert.equal(autoStartVerdict({ ...TOWN, ...ev3 }).autoStart, false);
+});
