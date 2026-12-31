@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { log, mkdir, write, writeJSON, readJSON, urlToRel, BLOCKED_PATH } from '../lib/util.mjs';
 import { replayHandler } from '../lib/har.mjs';
-import { parseRobots, robotsAllows, normalizePageUrl, isSafeClick, detectLoaderStall, classifyWebGL2 } from '../lib/discover.mjs';
+import { parseRobots, robotsAllows, normalizePageUrl, isSafeClick, detectLoaderStall, classifyWebGL2, startProbeFailures } from '../lib/discover.mjs';
 import { interactStartScreen } from '../lib/start.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
@@ -439,7 +439,8 @@ export async function collect(cfg, out, opts = {}) {
   save();
   const n = Object.keys(manifest.files).length;
   if (!Object.keys(manifest.pages).length) throw new Error('no page could be collected' + (manifest.blocked.length ? ' (blocked by site protection)' : ''));
-  const partial = manifest.blocked.length || manifest.pending.length || (manifest.errors || []).length || (manifest.loaderStalls || []).length;
+  const probeFailures = startProbeFailures(manifest.startInteractions);
+  const partial = manifest.blocked.length || manifest.pending.length || (manifest.errors || []).length || (manifest.loaderStalls || []).length || probeFailures.length;
   return { status: partial ? 'partial' : 'done', pages: Object.keys(manifest.pages).length, files: n, blocked: manifest.blocked.length, pending: manifest.pending.length,
-    note: [manifest.blocked.length && `blocked by site protection on ${manifest.blocked.length} page view(s)`, manifest.pending.length && `${manifest.pending.length} page(s) left for --resume`, (manifest.errors || []).length && `${manifest.errors.length} page view error(s)`, (manifest.loaderStalls || []).length && `loader stall: ${manifest.loaderStalls.map((x) => x.reasons.join('; ')).join(' | ')}`, manifest.webgl2 && !manifest.webgl2.ok && manifest.webgl2.note].filter(Boolean).join('; ') };
+    note: [manifest.blocked.length && `blocked by site protection on ${manifest.blocked.length} page view(s)`, manifest.pending.length && `${manifest.pending.length} page(s) left for --resume`, (manifest.errors || []).length && `${manifest.errors.length} page view error(s)`, (manifest.loaderStalls || []).length && `loader stall: ${manifest.loaderStalls.map((x) => x.reasons.join('; ')).join(' | ')}`, probeFailures.length && probeFailures.map((x) => x.reason).join(' | '), manifest.webgl2 && !manifest.webgl2.ok && manifest.webgl2.note].filter(Boolean).join('; ') };
 }

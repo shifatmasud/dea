@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick, runtimeRequestDiff, detectLoaderStall, classifyWebGL2, isStartControl, startClickPoints, secondStageVerdict, shouldProbeStartScreen } from '../lib/discover.mjs';
+import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick, runtimeRequestDiff, detectLoaderStall, classifyWebGL2, isStartControl, startClickPoints, secondStageVerdict, shouldProbeStartScreen, startProbeFailures } from '../lib/discover.mjs';
 
 const refs = (s) => extractAssetRefs(s).refs.map((r) => r.ref);
 
@@ -280,4 +280,27 @@ test('second-stage verdict: title-only is not gameplay', () => {
   assert.equal(secondStageVerdict({ ogNewRequests: 75, newRequests: 75 }).ok, true);
   // plain site, no start screen either side
   assert.equal(secondStageVerdict({}).ok, true);
+});
+
+test('probe-fail is loud partial, never silent done', () => {
+  // Skipped probe (website / no start): clean, no failures.
+  assert.deepEqual(startProbeFailures([{ attempted: false, reached: false, newRequests: 0 }]), []);
+  assert.deepEqual(startProbeFailures([]), []);
+  assert.equal(secondStageVerdict({ attempted: false, ogAttempted: false }).ok, true);
+  // Attempted but never reached, incl. probe error: failure with exact reason.
+  const f = startProbeFailures([{ url: 'https://x.test/', attempted: true, reached: false, clicked: [{}, {}], newRequests: 1, error: 'boom' }]);
+  assert.equal(f.length, 1);
+  assert.match(f[0].reason, /start probe failed/);
+  assert.match(f[0].reason, /boom/);
+  // OG probe failed AND decoded probe failed: partial (the old silent-done gap).
+  const both = secondStageVerdict({ ogAttempted: true, ogReached: false, ogNewRequests: 0, attempted: true, reached: false, newRequests: 0 });
+  assert.equal(both.ok, false); assert.match(both.reasons.join('; '), /start probe failed/);
+  // OG probe failed even if decoded somehow reached: still partial, OG stage-2 assets uncaptured.
+  assert.equal(secondStageVerdict({ ogAttempted: true, ogReached: false, attempted: true, reached: true, newRequests: 50 }).ok, false);
+  // Decoded probe error counts as attempted-not-reached.
+  const err = secondStageVerdict({ attempted: true, reached: false, newRequests: 0, probeError: 'click timeout' });
+  assert.equal(err.ok, false); assert.match(err.reasons.join('; '), /click timeout/);
+  // Both reached: ok. OG reached, decoded failed: partial.
+  assert.equal(secondStageVerdict({ ogAttempted: true, ogReached: true, ogNewRequests: 75, attempted: true, reached: true, newRequests: 70 }).ok, true);
+  assert.equal(secondStageVerdict({ ogAttempted: true, ogReached: true, ogNewRequests: 75, attempted: true, reached: false, newRequests: 0 }).ok, false);
 });

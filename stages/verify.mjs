@@ -98,6 +98,9 @@ export async function verify(out, cfg) {
     });
     const ogNewRequests = Math.max(0, ...(man.startInteractions || []).map((x) => x.newRequests || 0));
     const second = secondStageVerdict({ ogNewRequests, newRequests: start.newRequests || 0,
+      ogAttempted: (man.startInteractions || []).some((x) => x.attempted),
+      ogReached: (man.startInteractions || []).some((x) => x.attempted && x.reached),
+      attempted: !!start.attempted, reached: !!start.reached, probeError: start.error || '',
       badAfter: bad.length - badBeforeStart,
       exceptionsAfter: consoleMsgs.filter((m) => m.startsWith('pageerror')).length - excBeforeStart });
     const result = { requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), canvases: s2.canvases, start, secondStage: second };
