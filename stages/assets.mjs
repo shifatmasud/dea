@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJSON, writeJSON, write, urlToRel, log, BLOCKED_PATH } from '../lib/util.mjs';
-import { extractAssetRefs, validateAssetBytes } from '../lib/discover.mjs';
+import { extractAssetRefs, validateAssetBytes, harvestManifestSets, expandAssetVariants } from '../lib/discover.mjs';
 
 
 export async function assets(out, cfg, { har } = {}) {
@@ -28,11 +28,14 @@ export async function assets(out, cfg, { har } = {}) {
   const isText = (u, f) => (f.firstParty !== false && /(javascript|ecmascript|css|json|html|svg)/i.test(f.ct || '')) || /\.(m?js|css|json)(\?|$)/i.test(u);
   const kindOf = (u, f) => (/css/.test(f.ct || '') || /\.css(\?|$)/.test(u) ? 'css' : 'js');
   const missedList = [];
+  const allTemplates = [], allLiterals = [], allBases = new Set(), jsonValues = [], variantUrls = new Set(), allDirs = new Set(), allPatterns = new Set(), allCallDirs = {}, allTemplateFns = {}, allExcluded = new Set();
   const noteMissed = (entry) => { if (missedList.length < 200) missedList.push(entry); };
   const scan = (items) => {
     for (const [u, rel, kind] of items) {
       let s; try { const b = fs.readFileSync(path.join(out, rel)); if (b.length > 30e6) continue; s = b.toString('utf8'); } catch (e) { continue; }
-      const { refs, bases, missedTemplates } = extractAssetRefs(s);
+      const { refs, bases, missedTemplates, templates, literals, dirs, patternSets, callDirs, templateFns, excludedPatterns } = extractAssetRefs(s); excludedPatterns.forEach((p) => allExcluded.add(p)); dirs.forEach((d) => allDirs.add(d)); patternSets.forEach((p) => allPatterns.add(p)); for (const [k, v] of Object.entries(callDirs)) (allCallDirs[k] ||= []).push(...v); Object.assign(allTemplateFns, templateFns);
+      allTemplates.push(...templates); allLiterals.push(...literals); bases.forEach((b) => allBases.add(b));
+      if (/\.json(\?|$)/i.test(u)) { try { jsonValues.push(JSON.parse(s)); } catch (e) {} }
       for (const t of missedTemplates) noteMissed({ pattern: t, from: u, reason: 'unresolved-template' });
       for (const { ref } of refs) {
         if (/^(https?:)?\/\//.test(ref) || ref.startsWith('/')) consider(new URL(ref, man.origin).href, 'scan');
@@ -46,6 +49,19 @@ export async function assets(out, cfg, { har } = {}) {
     }
   };
   scan([...Object.entries(man.pages).map(([u, p]) => [u, p.path, 'html']), ...Object.entries(man.files).filter(([u, f]) => isText(u, f)).map(([u, f]) => [u, f.path, kindOf(u, f)])]);
+  // Data-driven variants: names x resolutions x suffix patterns from captured JSON
+  // manifests + bundle templates (terrain sets, foam patterns, terraforma kinds).
+  {
+    const sets = harvestManifestSets(jsonValues);
+    const dirs = [...want.keys()].map((u) => new URL(u).pathname).filter((p) => p.endsWith('/'));
+    const dirRefs = [...allTemplates, ...[...want.keys()].map((u) => new URL(u).pathname)]
+      .filter((p) => /\/$/.test(p) && p.startsWith('/'));
+    for (const v of expandAssetVariants({ templates: allTemplates, literals: allLiterals, sets, dirs: [...new Set([...dirRefs, ...allDirs])], patternSets: [...allPatterns], callDirs: allCallDirs, templateFns: allTemplateFns, excludedPatterns: [...allExcluded] })) {
+      if (v.startsWith('/')) { const u = new URL(v, man.origin).href; variantUrls.add(u); consider(u, 'variant'); }
+      else for (const base of (allBases.size ? [...allBases] : ['/assets/'])) { const u = new URL(base + v, man.origin).href; variantUrls.add(u); consider(u, 'variant'); }
+    }
+    if (variantUrls.size) log(`assets: ${variantUrls.size} data-driven variants enumerated (${sets.length} manifest sets)`);
+  }
   const maxN = cfg.maxScanAssets ?? 800, cap = (cfg.maxAssetMB || 25) * 1e6;
   let budget = (cfg.maxTotalAssetMB ?? 500) * 1e6 - Object.values(man.files).reduce((a, f) => a + f.bytes, 0);
   let list = [...want.keys()].slice(0, maxN);
@@ -86,9 +102,20 @@ export async function assets(out, cfg, { har } = {}) {
     scan(fresh);
     list = [...want.keys()].filter((u) => !done.has(u)).slice(0, Math.max(0, maxN - done.size));
   }
+  // Byte-validate everything captured before publish: an HTML fallback saved as
+  // .ktx2 must fail loudly here, not in the browser as Missing KTX 2.0 identifier.
+  let capturedInvalid = 0;
+  for (const [u, f] of Object.entries(man.files)) {
+    try { const head = fs.readFileSync(path.join(out, f.path)).subarray(0, 1024);
+      if (validateAssetBytes(u, head) === false) { capturedInvalid++; noteMissed({ url: u, why: f.via || 'captured', reason: 'captured-invalid-bytes' }); }
+    } catch (e) {}
+  }
+  const variantMissed = missedList.filter((m) => m.why === 'variant').length;
   delete man.later;
   man.assetsMissed = missedList;
   writeJSON(mp, man);
   log(`assets: ${want.size} candidates, ${got} saved, ${missing} not found, ${tooBig} too big, ${invalid} invalid bytes`);
-  return { status: 'done', candidates: want.size, saved: got, notFound: missing, tooBig, invalid, missed: missedList.length, note: want.size > maxN ? `capped at ${maxN}` : undefined };
+  const loud = variantMissed + capturedInvalid;
+  return { status: loud ? 'partial' : 'done', candidates: want.size, saved: got, notFound: missing, tooBig, invalid, variants: variantUrls.size, variantMissed, capturedInvalid, missed: missedList.length,
+    note: [want.size > maxN ? `capped at ${maxN}` : '', loud ? `${loud} variant/captured asset(s) missing or invalid bytes - see assetsMissed in manifest` : ''].filter(Boolean).join('; ') || undefined };
 }

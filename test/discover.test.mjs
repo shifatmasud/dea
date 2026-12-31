@@ -59,3 +59,26 @@ test('safe click allowlist', () => {
   assert.equal(isSafeClick({ tag: 'button', text: 'Delete account', ariaControls: 'x' }), false);
   assert.equal(isSafeClick({ tag: 'button', text: 'Random action' }), false);
 });
+
+import { harvestManifestSets, expandAssetVariants } from '../lib/discover.mjs';
+test('data-driven variants: sets x res x suffix, foam patterns, terraforma', () => {
+  const bundle = [
+    'var EV=`/assets/`; fetch(`${EV}terrain/sets.json`)',
+    'const a=(t,n,r)=>({albedo:`terrain/${t}_${n}_${r?`luma`:`albedo`}.ktx2`,normal:`terrain/${t}_${n}`})',
+    'const eH=async(t,n)=>load(`${EV}${t}_normal_${n}.ktx2`); const fmt=`bc5`, alt="eac"',
+    'const P=new Set(Object.values({A:`fluid_ns`,B:`porous_surf`,C:`mediterranean`})); const nv=e=>e!==`fluid_ns`?{ktx:`${EV}foam/foam_${e}.ktx2`}:{ktx:`${EV}foam/foam.ktx2`}',
+    'const JV=e=>[`albedo`,`normal`].map(t=>`${e}${t}${x===`2k`?``:`_1k`}.ktx2`); JV(`${EV}terrain/terraforma/`)',
+  ].join(';');
+  const { templates, literals, dirs, patternSets, callDirs, templateFns, excludedPatterns } = extractAssetRefs(bundle);
+  const sets = harvestManifestSets([[{ name: 'aerial_beach_01', res: ['1k', '2k'], luma: { lo: 1 } }, { name: 'aerial_grass_rock', res: ['1k'] }]]);
+  const v = expandAssetVariants({ templates, literals, sets, dirs, patternSets, callDirs, templateFns, excludedPatterns });
+  assert.ok(v.includes('terrain/aerial_beach_01_1k_luma.ktx2'));
+  assert.ok(v.includes('terrain/aerial_beach_01_2k_albedo.ktx2'));
+  assert.ok(!v.includes('terrain/aerial_grass_rock_1k_luma.ktx2')); // no luma in manifest
+  assert.ok(v.includes('/assets/terrain/aerial_beach_01_1k_normal_bc5.ktx2'));
+  assert.ok(v.includes('/assets/terrain/aerial_grass_rock_1k_normal_eac.ktx2'));
+  assert.ok(v.includes('/assets/foam/foam_porous_surf.ktx2'));
+  assert.ok(v.includes('/assets/foam/foam.ktx2') && !v.includes('/assets/foam/foam_fluid_ns.ktx2'));
+  assert.ok(v.includes('/assets/terrain/terraforma/albedo_1k.ktx2'));
+  assert.ok(v.includes('/assets/terrain/terraforma/normal.ktx2'));
+});
