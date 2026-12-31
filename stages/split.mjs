@@ -11,7 +11,7 @@ import * as walk from 'acorn-walk';
 import * as prettier from 'prettier';
 import { log, write, writeJSON, readJSON } from '../lib/util.mjs';
 import { libOf } from '../lib/signatures.mjs';
-import { makeReadable } from '../lib/readable.mjs';
+import { makeReadableEnhanced } from '../lib/webcrack-readable.mjs';
 
 const GLSL = /(void\s+main\s*\(|gl_FragColor|gl_Position|gl_FragCoord|#include\s*<|precision\s+(highp|mediump|lowp)|\buniform\s+\w+\s+\w+|\bvarying\s+\w+|\bin\s+vec[234]\s|#version\s+300)/;
 const WGSL = /(@vertex|@fragment|@compute|@group\s*\(\d+\)|@binding\s*\(|@builtin\s*\(|@location\s*\(\d+\)|fn\s+\w+\s*\([^)]*\)\s*->|var<(uniform|storage|private|workgroup)|textureSample\(|vec4<f32>|vec[234]f\b)/;
@@ -252,14 +252,14 @@ export async function split(out) {
       let readableRel = null, compHints = [];
       if (!g.vendor && code.length < 400000) {
         try {
-          const rd = makeReadable(body);
+          const rd = await makeReadableEnhanced(body);
           const rdBody = (await pretty(rd.code)) || rd.code;
           readableRel = path.join('_readable', relName);
           writeCapped(path.join(out, 'modules', readableRel),
             `// readable copy of ${relName} (bytes ${g.s}-${g.e} of ${f.url}); guessed names, not original\n` + rdBody);
           compHints = rd.components;
           readableMap.push({ module: relName, readable: readableRel, source: f.url,
-            renames: rd.renames, components: rd.components, notes: rd.notes });
+            renames: rd.renames, components: rd.components, notes: rd.notes, webcrack: rd.webcrack });
         } catch (e) { readableRel = null; }
       }
       modIndex.push({ module: relName, files: written.map((w) => path.relative(path.join(out, 'modules'), w)), source: f.url, bytes: g.e - g.s, lines: body.split('\n').length, vendor: g.vendor || null, purpose, readable: readableRel, components: compHints });
@@ -322,6 +322,8 @@ export async function split(out) {
   writeJSON(path.join(out, 'modules', 'split.json'), { modules, problems,
     readableModules: readableMap.length,
     renames: readableMap.reduce((a, m) => a + m.renames.length, 0),
-    components: readableMap.reduce((a, m) => a + m.components.length, 0), staticShaders: shaders.length, glslStatic: shaders.filter((s) => /glsl/.test(s.kind)).length, wgslStatic: shaders.filter((s) => /wgsl/.test(s.kind)).length, runtimeGlsl: runtimeN, runtimeWgsl: runtimeW, classes: classes.length, appClasses: classes.filter((c) => !c.vendor).length });
+    components: readableMap.reduce((a, m) => a + m.components.length, 0),
+    webcrackApplied: readableMap.filter((m) => m.webcrack?.applied).length,
+    webcrackFallbacks: readableMap.filter((m) => m.webcrack && !m.webcrack.applied).length, staticShaders: shaders.length, glslStatic: shaders.filter((s) => /glsl/.test(s.kind)).length, wgslStatic: shaders.filter((s) => /wgsl/.test(s.kind)).length, runtimeGlsl: runtimeN, runtimeWgsl: runtimeW, classes: classes.length, appClasses: classes.filter((c) => !c.vendor).length });
   return { status: problems.length ? 'partial' : 'done', modules, shaders: shaders.length, runtimeShaders: runtimeN + runtimeW, wgslStatic: shaders.filter((s) => /wgsl/.test(s.kind)).length, classes: classes.length, note: problems.join('; ') };
 }

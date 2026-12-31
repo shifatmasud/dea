@@ -18,6 +18,9 @@
     "wabt": "^1.0.39"
   },
   "scripts": {
-    "test": "node --test test/discover.test.mjs test/webgpu.test.mjs test/assets.test.mjs test/fixtures.test.mjs test/readable.test.mjs"
+    "test": "node --test test/discover.test.mjs test/webgpu.test.mjs test/assets.test.mjs test/fixtures.test.mjs test/readable.test.mjs test/webcrack.test.mjs"
+  },
+  "optionalDependencies": {
+    "webcrack": "2.16.0"
   }
 }
