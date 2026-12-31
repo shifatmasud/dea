@@ -16,6 +16,17 @@ function techFiles(out) {
   return res;
 }
 
+// Status rule (Shifat 2026-12-31): static WGSL extraction success counts done,
+// with an honest note that no runtime adapter capture happened on the runner.
+// Partial only when extraction is incomplete/failed or required capture is missing.
+export function classifyWebgpu({ runtimeCount = 0, staticWgsl = 0, runtimeWgsl = 0, probe = [], splitProblems = [] } = {}) {
+  const probeNote = probe.length ? ` (${probe.join(', ')})` : '';
+  if (runtimeCount > 0) return { status: 'done', mode: 'runtime', wgsl: runtimeWgsl + staticWgsl };
+  if (splitProblems.length) return { status: 'partial', mode: 'static-only', wgsl: staticWgsl, note: `WGSL extraction incomplete: ${splitProblems.length} module parse problem(s) may hide shaders; no WebGPU adapter capture on the runner${probeNote}` };
+  if (staticWgsl > 0 || runtimeWgsl > 0) return { status: 'done', mode: 'static-only', wgsl: staticWgsl + runtimeWgsl, note: `no WebGPU adapter on the runner${probeNote}; WGSL extracted statically from JS` };
+  return { status: 'partial', mode: 'static-only', wgsl: 0, note: `WebGPU used but no WGSL extracted statically or at runtime; no WebGPU adapter capture on the runner${probeNote}` };
+}
+
 export async function webgpu(out) {
   const tf = techFiles(out);
   const split = readJSON(path.join(out, 'modules', 'split.json'), {});
@@ -25,8 +36,9 @@ export async function webgpu(out) {
   const runtime = used.filter(({ t }) => t.gpu.adapter);
   const summary = { pages: used.map(({ tag, vp, t }) => ({ page: tag, viewport: vp, ...t.gpu })), runnerAdapter: probe, staticWgsl: split.wgslStatic || 0, runtimeWgsl: split.runtimeWgsl || 0 };
   writeJSON(path.join(out, 'runtime', 'webgpu.json'), summary);
-  if (runtime.length) return { status: 'done', mode: 'runtime', pipelines: runtime.reduce((a, { t }) => a + t.gpu.renderPipelines + t.gpu.computePipelines, 0), wgsl: (split.runtimeWgsl || 0) + (split.wgslStatic || 0) };
-  return { status: 'partial', mode: 'static-only', wgsl: split.wgslStatic || 0, note: `no WebGPU adapter on the runner (${probe.join(', ')}); WGSL extracted statically from JS only` };
+  const verdict = classifyWebgpu({ runtimeCount: runtime.length, staticWgsl: split.wgslStatic || 0, runtimeWgsl: split.runtimeWgsl || 0, probe, splitProblems: split.problems || [] });
+  if (runtime.length) return { ...verdict, pipelines: runtime.reduce((a, { t }) => a + t.gpu.renderPipelines + t.gpu.computePipelines, 0) };
+  return verdict;
 }
 
 function langHints(buf) {
