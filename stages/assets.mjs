@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJSON, writeJSON, write, urlToRel, log, BLOCKED_PATH } from '../lib/util.mjs';
-import { extractAssetRefs, validateAssetBytes, harvestManifestSets, expandAssetVariants } from '../lib/discover.mjs';
+import { extractAssetRefs, validateAssetBytes, harvestManifestSets, expandAssetVariants, isValidBase } from '../lib/discover.mjs';
 
 
 export async function assets(out, cfg, { har } = {}) {
@@ -34,7 +34,7 @@ export async function assets(out, cfg, { har } = {}) {
     for (const [u, rel, kind] of items) {
       let s; try { const b = fs.readFileSync(path.join(out, rel)); if (b.length > 30e6) continue; s = b.toString('utf8'); } catch (e) { continue; }
       const { refs, bases, missedTemplates, templates, literals, dirs, patternSets, callDirs, templateFns, excludedPatterns } = extractAssetRefs(s); excludedPatterns.forEach((p) => allExcluded.add(p)); dirs.forEach((d) => allDirs.add(d)); patternSets.forEach((p) => allPatterns.add(p)); for (const [k, v] of Object.entries(callDirs)) (allCallDirs[k] ||= []).push(...v); Object.assign(allTemplateFns, templateFns);
-      allTemplates.push(...templates); allLiterals.push(...literals); bases.forEach((b) => allBases.add(b));
+      allTemplates.push(...templates); allLiterals.push(...literals); bases.forEach((b) => { if (isValidBase(b)) allBases.add(b); });
       if (/\.json(\?|$)/i.test(u)) { try { jsonValues.push(JSON.parse(s)); } catch (e) {} }
       for (const t of missedTemplates) noteMissed({ pattern: t, from: u, reason: 'unresolved-template' });
       for (const { ref } of refs) {
@@ -51,17 +51,33 @@ export async function assets(out, cfg, { har } = {}) {
   scan([...Object.entries(man.pages).map(([u, p]) => [u, p.path, 'html']), ...Object.entries(man.files).filter(([u, f]) => isText(u, f)).map(([u, f]) => [u, f.path, kindOf(u, f)])]);
   // Data-driven variants: names x resolutions x suffix patterns from captured JSON
   // manifests + bundle templates (terrain sets, foam patterns, terraforma kinds).
-  {
+  // Two-pass: a manifest like terrain/sets.json is often only *discovered* by the
+  // first scan and fetched in round 1, so expansion must re-run after each fetch
+  // round once that JSON is actually in hand. Expanding only once, before any
+  // fetch, enumerates with sets=[] and misses every terrain variant (issue #7).
+  const expandVariants = () => {
     const sets = harvestManifestSets(jsonValues);
-    const dirs = [...want.keys()].map((u) => new URL(u).pathname).filter((p) => p.endsWith('/'));
     const dirRefs = [...allTemplates, ...[...want.keys()].map((u) => new URL(u).pathname)]
       .filter((p) => /\/$/.test(p) && p.startsWith('/'));
+    const before = variantUrls.size;
     for (const v of expandAssetVariants({ templates: allTemplates, literals: allLiterals, sets, dirs: [...new Set([...dirRefs, ...allDirs])], patternSets: [...allPatterns], callDirs: allCallDirs, templateFns: allTemplateFns, excludedPatterns: [...allExcluded] })) {
+      if (v.includes('${')) continue; // never a concrete URL
       if (v.startsWith('/')) { const u = new URL(v, man.origin).href; variantUrls.add(u); consider(u, 'variant'); }
-      else for (const base of (allBases.size ? [...allBases] : ['/assets/'])) { const u = new URL(base + v, man.origin).href; variantUrls.add(u); consider(u, 'variant'); }
+      else {
+        // Prefer the base the site actually uses for this directory (a known
+        // /assets/terrain/sets.json proves terrain/ lives under /assets/, not
+        // under every other harvested base like /assets/audio/).
+        const bases = [...allBases].filter(isValidBase);
+        const seg = v.split('/')[0] + '/';
+        const known = [...have, ...want.keys()].map((u) => { try { return new URL(u).pathname; } catch (e) { return ''; } });
+        const matching = bases.filter((b) => known.some((p) => p.startsWith(b + seg)));
+        const use = matching.length ? matching : (bases.length ? [bases.sort((a, b) => a.length - b.length)[0]] : ['/assets/']);
+        for (const base of use) { const u = new URL(base + v, man.origin).href; variantUrls.add(u); consider(u, 'variant'); }
+      }
     }
-    if (variantUrls.size) log(`assets: ${variantUrls.size} data-driven variants enumerated (${sets.length} manifest sets)`);
-  }
+    if (variantUrls.size > before) log(`assets: ${variantUrls.size} data-driven variants enumerated (${sets.length} manifest sets)`);
+  };
+  expandVariants();
   const maxN = cfg.maxScanAssets ?? 800, cap = (cfg.maxAssetMB || 25) * 1e6;
   let budget = (cfg.maxTotalAssetMB ?? 500) * 1e6 - Object.values(man.files).reduce((a, f) => a + f.bytes, 0);
   let list = [...want.keys()].slice(0, maxN);
@@ -100,6 +116,7 @@ export async function assets(out, cfg, { har } = {}) {
     list.forEach((u) => done.add(u));
     const fresh = list.filter((u) => man.files[u] && isText(u, man.files[u])).map((u) => [u, man.files[u].path, kindOf(u, man.files[u])]);
     scan(fresh);
+    expandVariants(); // pass 2+: JSON manifests fetched this round now populate sets
     list = [...want.keys()].filter((u) => !done.has(u)).slice(0, Math.max(0, maxN - done.size));
   }
   // Byte-validate everything captured before publish: an HTML fallback saved as

@@ -82,3 +82,27 @@ test('data-driven variants: sets x res x suffix, foam patterns, terraforma', () 
   assert.ok(v.includes('/assets/terrain/terraforma/albedo_1k.ktx2'));
   assert.ok(v.includes('/assets/terrain/terraforma/normal.ktx2'));
 });
+
+test('multi-hole template never yields literal ${} variants (issue #7)', () => {
+  // sets not yet fetched (sets=[]) + foam patterns present: terrain/normal
+  // multi-hole templates must stay unresolved, not get foam patterns stuffed
+  // into the last hole leaving ${t}_${n} literal.
+  const bundle = [
+    'var EV=`/assets/`; fetch(`${EV}terrain/sets.json`)',
+    'const a=(t,n,r)=>`terrain/${t}_${n}_${r?`luma`:`albedo`}.ktx2`',
+    'const eH=async(t,n)=>load(`${EV}${t}_normal_${n}.ktx2`); const fmt=`bc5`',
+    'const P=new Set([`fluid_ns`,`porous_surf`,`mediterranean`]); const nv=e=>`${EV}foam/foam_${e}.ktx2`',
+  ].join(';');
+  const { templates, literals, dirs, patternSets, callDirs, templateFns, excludedPatterns } = extractAssetRefs(bundle);
+  const v = expandAssetVariants({ templates, literals, sets: [], dirs, patternSets, callDirs, templateFns, excludedPatterns });
+  assert.ok(v.every((u) => !u.includes('${') && !u.includes('}')), JSON.stringify(v));
+  assert.ok(!v.some((u) => /terrain\/.*(porous_surf|mediterranean)/.test(u)));
+  assert.ok(v.includes('/assets/foam/foam_porous_surf.ktx2')); // single-hole still works
+});
+
+test('junk bases rejected, clean root base kept (issue #7)', () => {
+  const s = 'var EV=`/assets/`; var BAD=`/* Recursion detected. */`; var SP=`/assets/my dir/`; var ST=`/assets/*/x/`; fetch(`${EV}terrain/sets.json`)';
+  const { bases, refs: r } = extractAssetRefs(s);
+  assert.deepEqual(bases, ['/assets/']);
+  assert.ok(r.map((x) => x.ref).includes('/assets/terrain/sets.json'));
+});
