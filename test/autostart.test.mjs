@@ -166,3 +166,19 @@ test('auto-start evidence: failed post-cycle snapshot falls back to last good ob
   const ev3 = autoStartEvidence({ before, after: null, lastGood: null });
   assert.equal(autoStartVerdict({ ...TOWN, ...ev3 }).autoStart, false);
 });
+
+test('auto-start evidence: counter reset + canvas gone (#29) is unavailable, not negative', async () => {
+  const { autoStartEvidence } = await import('../lib/discover.mjs');
+  const before = { canvases: 1, canvasCoverage: 1, frames: 273, draws: 6125, spinner: false, loaderHidden: true };
+  const lastGood = { ...before, frames: 310, draws: 7000 };
+  // #29: post-cycle snapshot succeeded on a blank/reset page: canvases 0,
+  // counters 0. That is a lost page, not evidence against auto-start.
+  const after = { canvases: 0, canvasCoverage: 0, frames: 0, draws: 0, spinner: false, loaderHidden: false };
+  const ev = autoStartEvidence({ before, after, lastGood });
+  assert.equal(ev.snapshotUnavailable, true);
+  assert.equal(ev.canvases, 1);
+  assert.ok(ev.framesDelta >= 10 && ev.drawsDelta >= 30, JSON.stringify(ev));
+  // Canvas genuinely shrank but counters kept rising: real snapshot wins.
+  const ev2 = autoStartEvidence({ before, after: { ...lastGood, canvases: 0, canvasCoverage: 0 }, lastGood });
+  assert.equal(ev2.snapshotUnavailable, false); assert.equal(ev2.canvases, 0);
+});
