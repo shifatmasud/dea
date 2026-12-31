@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJSON, writeJSON, write, urlToRel, log, BLOCKED_PATH } from '../lib/util.mjs';
-import { extractAssetRefs, validateAssetBytes, harvestManifestSets, harvestManifestNames, expandAssetVariants, isValidBase } from '../lib/discover.mjs';
+import { extractAssetRefs, validateAssetBytes, harvestManifestSets, harvestManifestNames, expandAssetVariants, isValidBase, runtimeRequestDiff } from '../lib/discover.mjs';
 
 
 export async function assets(out, cfg, { har } = {}) {
@@ -24,6 +24,14 @@ export async function assets(out, cfg, { har } = {}) {
     want.set(k, why);
   };
   for (const u of man.later || []) consider(u, 'range');
+  // Runtime ground truth: every same-origin request collect actually made
+  // (page + workers, incl. late loader imports) must be captured. Worker
+  // dynamic imports (draco/glyph libs) never reached manifest.files through
+  // the page response handler, so the decoded game hung on its loader while
+  // assets reported done. Fetch whatever runtime needed but we do not have.
+  for (const r of man.runtimeRequests || []) {
+    if (r.status >= 200 && r.status < 300 && r.type !== 'document') consider(r.url, 'runtime');
+  }
   // Scan saved text: pages, first-party JS/CSS/JSON. Files found by the scan are scanned too (a worker that loads a wasm).
   // .gltf is JSON: its images[].uri / buffers[].uri (textures/duck_*.ktx2)
   // resolve relative to the .gltf URL, but only if the file is scanned.
@@ -135,11 +143,17 @@ export async function assets(out, cfg, { har } = {}) {
     } catch (e) {}
   }
   const variantMissed = missedList.filter((m) => m.why === 'variant').length;
+  // Final runtime diff: required-but-uncaptured and requested-but-failed
+  // same-origin URLs fail loud with exact URLs, never silent done.
+  const diff = runtimeRequestDiff(man.runtimeRequests || [], Object.keys(man.files), origin.origin);
+  for (const m of diff.missing) noteMissed({ url: m.url, why: 'runtime', reason: 'runtime-required-uncaptured' });
+  for (const f of diff.failed) noteMissed({ url: f.url, why: 'runtime', reason: 'runtime-request-failed-' + (f.status || f.error) });
+  man.runtimeDiff = diff;
   delete man.later;
   man.assetsMissed = missedList;
   writeJSON(mp, man);
-  log(`assets: ${want.size} candidates, ${got} saved, ${missing} not found, ${tooBig} too big, ${invalid} invalid bytes`);
-  const loud = variantMissed + capturedInvalid;
-  return { status: loud ? 'partial' : 'done', candidates: want.size, saved: got, notFound: missing, tooBig, invalid, variants: variantUrls.size, variantMissed, capturedInvalid, missed: missedList.length,
-    note: [want.size > maxN ? `capped at ${maxN}` : '', loud ? `${loud} variant/captured asset(s) missing or invalid bytes - see assetsMissed in manifest` : ''].filter(Boolean).join('; ') || undefined };
+  log(`assets: ${want.size} candidates, ${got} saved, ${missing} not found, ${tooBig} too big, ${invalid} invalid bytes, runtime missing ${diff.missing.length}, runtime failed ${diff.failed.length}`);
+  const loud = variantMissed + capturedInvalid + diff.missing.length + diff.failed.length;
+  return { status: loud ? 'partial' : 'done', candidates: want.size, saved: got, notFound: missing, tooBig, invalid, variants: variantUrls.size, variantMissed, capturedInvalid, runtimeMissing: diff.missing.length, runtimeFailed: diff.failed.length, missed: missedList.length,
+    note: [want.size > maxN ? `capped at ${maxN}` : '', loud ? `${loud} variant/captured/runtime asset(s) missing, invalid or failed - see assetsMissed/runtimeDiff in manifest` : ''].filter(Boolean).join('; ') || undefined };
 }

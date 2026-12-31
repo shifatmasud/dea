@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { log, mkdir, write, writeJSON, readJSON, urlToRel, BLOCKED_PATH } from '../lib/util.mjs';
 import { replayHandler } from '../lib/har.mjs';
-import { parseRobots, robotsAllows, normalizePageUrl, isSafeClick } from '../lib/discover.mjs';
+import { parseRobots, robotsAllows, normalizePageUrl, isSafeClick, detectLoaderStall, classifyWebGL2 } from '../lib/discover.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
@@ -231,7 +231,7 @@ export async function collect(cfg, out, opts = {}) {
   const deadline = Date.now() + (cfg.timeBudgetMin || 60) * 60000;
   const prev = opts.resume || opts.har ? readJSON(path.join(out, 'source', 'manifest.json')) : null;
   const manifest = prev || { origin, url: cfg.url, collectedAt: new Date().toISOString(), pages: {}, files: {}, skipped: [], thirdParty: [], blocked: [], pending: [] };
-  manifest.blocked ||= []; manifest.pending = [];
+  manifest.blocked ||= []; manifest.pending = []; manifest.runtimeRequests ||= []; manifest.loaderStalls ||= [];
   const save = () => writeJSON(path.join(out, 'source', 'manifest.json'), manifest);
   const browser = await puppeteer.launch({
     headless: 'shell',
@@ -270,6 +270,30 @@ export async function collect(cfg, out, opts = {}) {
         let docStatus = 0, docHeaders = {};
         page.on('console', (m) => consoleMsgs.length < 400 && consoleMsgs.push(m.type() + ': ' + m.text().slice(0, 300)));
         page.on('pageerror', (e) => consoleMsgs.push('pageerror: ' + String(e.message).slice(0, 300)));
+        page.on('requestfailed', (r) => { const u = r.url(); reqs.push({ t: Date.now() - t0, status: 0, type: r.resourceType(), method: r.method(), len: 0, ct: '', url: u.slice(0, 500), error: r.failure()?.errorText || 'failed' }); });
+        // Worker network: page response events miss worker dynamic imports
+        // (draco/glyph libs), which is exactly how a decoded game hung on its
+        // loader while DEA said done. CDP auto-attach captures worker targets.
+        try {
+          const cdp = await page.target().createCDPSession();
+          cdp.on('Target.attachedToTarget', async (ev) => {
+            try {
+              const sid = ev.sessionId;
+              await cdp.send('Network.enable', {}, sid).catch(() => {});
+              await cdp.send('Runtime.enable', {}, sid).catch(() => {});
+            } catch (e) {}
+          });
+          cdp.on('Network.responseReceived', (ev) => {
+            if (!ev.sessionId) return; // main page handled by page.on('response')
+            const r = ev.response;
+            reqs.push({ t: Date.now() - t0, status: r.status, type: ev.type?.toLowerCase() || 'other', method: 'GET', len: 0, ct: (r.mimeType || '').slice(0, 50), url: r.url.slice(0, 500), worker: true });
+          });
+          cdp.on('Network.loadingFailed', (ev) => {
+            if (!ev.sessionId || ev.canceled) return;
+            reqs.push({ t: Date.now() - t0, status: 0, type: ev.type?.toLowerCase() || 'other', method: 'GET', len: 0, ct: '', url: '', error: ev.errorText || 'failed', worker: true });
+          });
+          await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+        } catch (e) {}
         page.on('response', (r) => {
           const req = r.request(); const u = r.url(); const h = r.headers(); const type = req.resourceType();
           const ct = h['content-type'] || '';
@@ -362,7 +386,20 @@ export async function collect(cfg, out, opts = {}) {
         })).catch((e) => ({ error: e.message, links: [] }));
         const perf = await page.evaluate(() => ({ nav: performance.getEntriesByType('navigation').map((n) => ({ dcl: Math.round(n.domContentLoadedEventEnd), load: Math.round(n.loadEventEnd), transfer: n.transferSize }))[0], res: performance.getEntriesByType('resource').map((e) => ({ n: e.name.slice(0, 300), it: e.initiatorType, sz: e.transferSize, dec: e.decodedBodySize, st: Math.round(e.startTime), dur: Math.round(e.duration) })) })).catch(() => ({}));
         await Promise.allSettled(pending);
-        writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, vp, elapsed: Date.now() - t0, gotoErr, pageHeight, afterLoad, dom, gl, perf, responses: reqs, console: consoleMsgs });
+        // SwiftShader WebGL2 probe + loader-stall verdict (messenger class:
+        // loader spins forever, no canvas, dynamic import 404 in a worker).
+        const webgl2 = await page.evaluate(() => { try { const c = document.createElement('canvas'); const g = c.getContext('webgl2'); if (!g) return { available: false }; const d = g.getExtension('WEBGL_debug_renderer_info'); return { available: true, renderer: d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER), version: g.getParameter(g.VERSION) }; } catch (e) { return { available: false, error: String(e) }; } }).catch(() => ({ available: false }));
+        const webgl2Verdict = classifyWebGL2(webgl2);
+        manifest.webgl2 = { ...webgl2, ...webgl2Verdict };
+        const endSnap = await page.evaluate(() => ({ frames: __dea.frames, draws: __dea.draws, canvases: document.querySelectorAll('canvas').length, bodyTextLength: (document.body?.innerText || '').length })).catch(() => ({}));
+        const snapshots = [
+          { t: 0, requests: Math.min(reqs.length, 1), frames: afterLoad.frames || 0, draws: afterLoad.draws || 0, canvases: 0 },
+          { t: Date.now() - t0, requests: reqs.length, frames: endSnap.frames || 0, draws: endSnap.draws || 0, canvases: endSnap.canvases || 0 },
+        ];
+        const stall = detectLoaderStall({ snapshots, consoleErrors: consoleMsgs, failedRequests: reqs.filter((r) => r.error || r.status >= 400), webglExpected: (gl.contexts || []).length > 0 || /webgl/i.test(JSON.stringify(dom.globals || [])), bodyTextLength: endSnap.bodyTextLength || 0 });
+        if (stall.stalled) { manifest.loaderStalls.push({ url: pageUrl, viewport: vpName, reasons: stall.reasons }); log(`loader stall ${pageUrl} @ ${vpName}: ${stall.reasons.join('; ')}`); }
+        for (const r of reqs) manifest.runtimeRequests.push({ ...r, page: pageUrl, viewport: vpName });
+        writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, vp, elapsed: Date.now() - t0, gotoErr, pageHeight, afterLoad, dom, gl, perf, responses: reqs, console: consoleMsgs, webgl2: manifest.webgl2, loaderStall: stall, snapshots });
         writeJSON(path.join(dir, 'styles.json'), styles);
         if (shaders.length) writeJSON(path.join(dir, 'compiled_shaders.json'), shaders);
         if (tech.wgsl && tech.wgsl.length) writeJSON(path.join(dir, 'wgsl_runtime.json'), tech.wgsl);
@@ -389,7 +426,7 @@ export async function collect(cfg, out, opts = {}) {
   save();
   const n = Object.keys(manifest.files).length;
   if (!Object.keys(manifest.pages).length) throw new Error('no page could be collected' + (manifest.blocked.length ? ' (blocked by site protection)' : ''));
-  const partial = manifest.blocked.length || manifest.pending.length || (manifest.errors || []).length;
+  const partial = manifest.blocked.length || manifest.pending.length || (manifest.errors || []).length || (manifest.loaderStalls || []).length;
   return { status: partial ? 'partial' : 'done', pages: Object.keys(manifest.pages).length, files: n, blocked: manifest.blocked.length, pending: manifest.pending.length,
-    note: [manifest.blocked.length && `blocked by site protection on ${manifest.blocked.length} page view(s)`, manifest.pending.length && `${manifest.pending.length} page(s) left for --resume`, (manifest.errors || []).length && `${manifest.errors.length} page view error(s)`].filter(Boolean).join('; ') };
+    note: [manifest.blocked.length && `blocked by site protection on ${manifest.blocked.length} page view(s)`, manifest.pending.length && `${manifest.pending.length} page(s) left for --resume`, (manifest.errors || []).length && `${manifest.errors.length} page view error(s)`, (manifest.loaderStalls || []).length && `loader stall: ${manifest.loaderStalls.map((x) => x.reasons.join('; ')).join(' | ')}`, manifest.webgl2 && !manifest.webgl2.ok && manifest.webgl2.note].filter(Boolean).join('; ') };
 }

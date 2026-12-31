@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick } from '../lib/discover.mjs';
+import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick, runtimeRequestDiff, detectLoaderStall, classifyWebGL2 } from '../lib/discover.mjs';
 
 const refs = (s) => extractAssetRefs(s).refs.map((r) => r.ref);
 
@@ -183,4 +183,47 @@ test('array-map kinds + helper-arg filenames (terraforma Failed to fetch)', () =
   const r = refs(bundle);
   for (const f of ['albedo_1k.ktx2', 'normal_1k.ktx2', 'albedo.ktx2', 'normal.ktx2', 'height.bin', 'layers0.bin', 'layers1.bin', 'sediment.bin'])
     assert.ok(r.includes('/assets/terrain/terraforma/' + f), f + ' in ' + JSON.stringify(r));
+});
+
+test('suffix-dir worker libs (messenger draco/glyph loader hang)', () => {
+  const bundle = [
+    'const g=e=>{let n=e;for(;!n.endsWith("/assets/geometries");){n=n.substring(0,n.lastIndexOf("/"))}',
+    'const s=`${n.substring(0,n.lastIndexOf("/"))}/libs/`,',
+    'c=Promise.all([import(`${s}draco/draco_wasm_wrapper.js`),fetch(`${s}draco/draco_decoder.wasm`)]);};',
+    'const h=e=>{const i=`${e.substring(0,e.lastIndexOf("/"))}/libs/`;',
+    'return Promise.all([import(`${i}glyph/glyph.js`),fetch(`${i}glyph/glyph.wasm`)]);};',
+  ].join('');
+  const r = refs(bundle);
+  for (const f of ['libs/draco/draco_wasm_wrapper.js','libs/draco/draco_decoder.wasm','libs/glyph/glyph.js','libs/glyph/glyph.wasm'])
+    assert.ok(r.includes(f), f + ' in ' + JSON.stringify(r));
+});
+
+test('runtime request diff: missing + failed exact URLs', () => {
+  const reqs = [
+    { url: 'https://site.test/', status: 200, type: 'document' },
+    { url: 'https://site.test/assets/app.js', status: 200, type: 'script' },
+    { url: 'https://site.test/assets/libs/draco/draco_decoder.wasm', status: 200, type: 'worker' },
+    { url: 'https://site.test/assets/gone.js', status: 404, type: 'script' },
+    { url: 'https://other.test/x.js', status: 200, type: 'script' },
+  ];
+  const d = runtimeRequestDiff(reqs, ['https://site.test/assets/app.js'], 'https://site.test');
+  assert.deepEqual(d.missing.map((m) => m.url), ['https://site.test/assets/libs/draco/draco_decoder.wasm']);
+  assert.deepEqual(d.failed.map((f) => f.url), ['https://site.test/assets/gone.js']);
+});
+
+test('loader stall + SwiftShader WebGL2 guard', () => {
+  const stall = detectLoaderStall({
+    snapshots: [{ requests: 90, draws: 0, canvases: 0 }, { requests: 102, draws: 0, canvases: 0 }],
+    consoleErrors: ['error: Failed to fetch dynamically imported module: /assets/libs/draco/draco_wasm_wrapper.js'],
+    failedRequests: [{ url: '/assets/libs/draco/draco_wasm_wrapper.js', status: 404 }],
+    webglExpected: true, bodyTextLength: 0,
+  });
+  assert.equal(stall.stalled, true);
+  const healthy = detectLoaderStall({
+    snapshots: [{ requests: 90, draws: 10, canvases: 1 }, { requests: 112, draws: 500, canvases: 1 }],
+    consoleErrors: [], failedRequests: [], webglExpected: true, bodyTextLength: 0,
+  });
+  assert.equal(healthy.stalled, false);
+  assert.equal(classifyWebGL2({ available: true, renderer: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))' }).swiftshader, true);
+  assert.equal(classifyWebGL2({ available: false }).ok, false);
 });

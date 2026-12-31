@@ -13,6 +13,7 @@ import { loadConfig, log, stage, writeJSON, readJSON } from '../lib/util.mjs';
 import { collect } from '../stages/collect.mjs';
 import { assets } from '../stages/assets.mjs';
 import { site } from '../stages/site.mjs';
+import { verify } from '../stages/verify.mjs';
 import { sourcemaps } from '../stages/sourcemaps.mjs';
 import { detect } from '../stages/detect.mjs';
 import { split } from '../stages/split.mjs';
@@ -23,8 +24,8 @@ import { publish } from '../stages/publish.mjs';
 import { loadHar, harToSource } from '../lib/har.mjs';
 import { writeAgentFiles } from '../lib/agent.mjs';
 
-const ALL = ['collect', 'assets', 'sourcemaps', 'detect', 'split', 'tokens', 'webgpu', 'wasm', 'workers', 'audio', 'canvas', 'dom', 'site', 'report', 'publish'];
-const TIMEOUT_MIN = { collect: 0, assets: 20, site: 6, sourcemaps: 10, detect: 2, split: 20, tokens: 5, webgpu: 2, wasm: 10, workers: 5, audio: 2, canvas: 2, dom: 2, report: 2, publish: 15 };
+const ALL = ['collect', 'assets', 'sourcemaps', 'detect', 'split', 'tokens', 'webgpu', 'wasm', 'workers', 'audio', 'canvas', 'dom', 'site', 'verify', 'report', 'publish'];
+const TIMEOUT_MIN = { collect: 0, assets: 20, site: 6, verify: 6, sourcemaps: 10, detect: 2, split: 20, tokens: 5, webgpu: 2, wasm: 10, workers: 5, audio: 2, canvas: 2, dom: 2, report: 2, publish: 15 };
 
 function args(argv) {
   const a = { _: [] };
@@ -94,6 +95,7 @@ async function main() {
     await run('tokens', () => tokens(out, cfg));
     for (const t of ['webgpu', 'wasm', 'workers', 'audio', 'canvas', 'dom']) await run(t, () => tech[t](out));
     await run('site', () => site(out, cfg));
+    await run('verify', () => verify(out, cfg));
   }
   if (har) results.unshift({ stage: 'source', ok: true, status: 'done', note: 'source: HAR import (secrets stripped; replayed offline, no live requests)', entries: har.entries });
   await run('report', () => { report(out, cfg, results); return writeAgentFiles(out, cfg, results); });

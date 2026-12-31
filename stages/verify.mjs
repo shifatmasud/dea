@@ -1,0 +1,90 @@
+// Stage: verify. Post-decode live gate: build dist, serve it locally, open it
+// in headless Chrome with SwiftShader WebGL2, and compare its request set +
+// console against the OG runtime requests recorded during collect. A decoded
+// copy that hangs on its loader (worker dynamic import 404, messenger class)
+// must report partial with exact URLs here, never publish as "done".
+import fs from 'node:fs';
+import os from 'node:os';
+import http from 'node:http';
+import path from 'node:path';
+import { execFileSync } from 'child_process';
+import puppeteer from 'puppeteer';
+import { readJSON, writeJSON, log } from '../lib/util.mjs';
+import { detectLoaderStall, classifyWebGL2 } from '../lib/discover.mjs';
+
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ktx2': 'image/ktx2', '.ogg': 'audio/ogg', '.mp3': 'audio/mpeg', '.woff2': 'font/woff2', '.woff': 'font/woff' };
+
+export async function verify(out, cfg) {
+  const man = readJSON(path.join(out, 'source', 'manifest.json'));
+  if (!man) return { skipped: true, note: 'nothing collected' };
+  if (!fs.existsSync(path.join(out, 'scripts', 'build.mjs'))) return { skipped: true, note: 'site stage did not run' };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dea-verify-'));
+  const server = http.createServer((req, res) => {
+    const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    const file = path.join(tmp, p === '/' ? 'index.html' : p);
+    if (file.startsWith(tmp) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+      res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+      res.end(fs.readFileSync(file));
+    } else {
+      // Match Vercel SPA behaviour seen live: missing asset -> 404 + index HTML.
+      res.writeHead(404, { 'content-type': 'text/html' });
+      res.end(fs.existsSync(path.join(tmp, 'index.html')) ? fs.readFileSync(path.join(tmp, 'index.html')) : 'not found');
+    }
+  });
+  let browser;
+  try {
+    execFileSync(process.execPath, [path.join(out, 'scripts', 'build.mjs'), tmp], { encoding: 'utf8', timeout: 5 * 60000 });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    browser = await puppeteer.launch({
+      headless: 'shell',
+      args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', '--disable-dev-shm-usage', '--enable-unsafe-webgpu'],
+    });
+    const page = await browser.newPage();
+    const reqs = [], consoleMsgs = [];
+    const t0 = Date.now();
+    page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) consoleMsgs.push(m.type() + ': ' + m.text().slice(0, 300)); });
+    page.on('pageerror', (e) => consoleMsgs.push('pageerror: ' + String(e.message).slice(0, 300)));
+    page.on('response', (r) => reqs.push({ t: Date.now() - t0, status: r.status(), type: r.request().resourceType(), url: r.url() }));
+    page.on('requestfailed', (r) => reqs.push({ t: Date.now() - t0, status: 0, type: r.resourceType(), url: r.url(), error: r.failure()?.errorText || 'failed' }));
+    // Worker targets: dynamic imports inside workers are the messenger class.
+    try {
+      const cdp = await page.target().createCDPSession();
+      cdp.on('Target.attachedToTarget', async (ev) => { await cdp.send('Network.enable', {}, ev.sessionId).catch(() => {}); });
+      cdp.on('Network.responseReceived', (ev) => { if (ev.sessionId) reqs.push({ t: Date.now() - t0, status: ev.response.status, type: 'worker', url: ev.response.url, worker: true }); });
+      await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+    } catch (e) {}
+    await page.setViewport({ width: 1280, height: 800 });
+    await page.goto(base + '/', { waitUntil: 'networkidle2', timeout: 90000 }).catch(() => {});
+    const snap = async () => page.evaluate(() => ({ canvases: document.querySelectorAll('canvas').length, bodyTextLength: (document.body?.innerText || '').length })).catch(() => ({ canvases: 0, bodyTextLength: 0 }));
+    const s1 = await snap();
+    await new Promise((r) => setTimeout(r, Math.min(cfg.verifyMs ?? 15000, 30000)));
+    const s2 = await snap();
+    const webgl2 = await page.evaluate(() => { try { const c = document.createElement('canvas'); const g = c.getContext('webgl2'); if (!g) return { available: false }; const d = g.getExtension('WEBGL_debug_renderer_info'); return { available: true, renderer: d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER) }; } catch (e) { return { available: false }; } }).catch(() => ({ available: false }));
+    const verdict = classifyWebGL2(webgl2);
+    const bad = reqs.filter((r) => r.status >= 400 || r.error);
+    const ogPaths = new Set((man.runtimeRequests || []).filter((r) => r.status >= 200 && r.status < 300).map((r) => { try { return new URL(r.url).pathname; } catch (e) { return ''; } }));
+    const gotPaths = new Set(reqs.filter((r) => r.status >= 200 && r.status < 300).map((r) => new URL(r.url).pathname));
+    const ogNotReached = [...ogPaths].filter((p) => p && p !== '/' && !gotPaths.has(p));
+    const stall = detectLoaderStall({
+      snapshots: [
+        { t: 0, requests: Math.min(reqs.length, 1), draws: 0, canvases: s1.canvases },
+        { t: Date.now() - t0, requests: reqs.length, draws: s2.canvases ? 1 : 0, canvases: s2.canvases },
+      ],
+      consoleErrors: consoleMsgs, failedRequests: bad,
+      webglExpected: !!(man.webgl2 && man.webgl2.ok) || (man.loaderStalls || []).length > 0,
+      bodyTextLength: s2.bodyTextLength,
+    });
+    const result = { requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), canvases: s2.canvases };
+    man.verify = result;
+    writeJSON(path.join(out, 'source', 'manifest.json'), man);
+    const loud = bad.length + (stall.stalled ? 1 : 0);
+    log(`verify: ${reqs.length} requests, ${bad.length} bad, stall=${stall.stalled}, webgl2=${verdict.note}`);
+    return { status: loud ? 'partial' : 'done', requests: reqs.length, bad: bad.length, ogNotReached: ogNotReached.length,
+      note: [bad.length && `decoded copy failed ${bad.length} request(s): ${result.bad.slice(0, 5).map((b) => b.url).join(', ')}`, stall.stalled && `loader stall: ${stall.reasons.join('; ')}`, !verdict.ok && verdict.note].filter(Boolean).join('; ') || `decoded copy loads clean (${reqs.length} requests, ${verdict.note})` };
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    server.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
