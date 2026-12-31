@@ -30,6 +30,8 @@ test('auto-start verdict: Townscaper evidence passes only with asset closure', (
   assert.equal(v.autoStart, true, JSON.stringify(v));
   assert.equal(autoStartVerdict({ ...TOWN, assetsCaptured: false }).autoStart, false);
   assert.equal(autoStartVerdict({ ...TOWN, assetsCaptured: undefined }).autoStart, false, 'unknown closure is not closure');
+  // Heavy Unity on SwiftShader: ~5fps, but hundreds of draws per frame.
+  assert.equal(autoStartVerdict({ ...TOWN, framesDelta: 15, drawsDelta: 900 }).autoStart, true);
 });
 
 test('auto-start verdict: Messenger title with Begin missed never passes', () => {

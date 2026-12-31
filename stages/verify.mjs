@@ -135,7 +135,7 @@ export async function verify(out, cfg) {
     const webgl2 = await page.evaluate(() => { try { const c = document.createElement('canvas'); const g = c.getContext('webgl2'); if (!g) return { available: false }; const d = g.getExtension('WEBGL_debug_renderer_info'); return { available: true, renderer: d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER) }; } catch (e) { return { available: false }; } }).catch(() => ({ available: false }));
     const verdict = classifyWebGL2(webgl2);
     const bad = reqs.filter((r) => r.status >= 400 || r.error);
-    const ogPaths = new Set((man.runtimeRequests || []).filter((r) => r.status >= 200 && r.status < 300).map((r) => { try { return new URL(r.url).pathname; } catch (e) { return ''; } }));
+    const ogPaths = new Set((man.runtimeRequests || []).filter((r) => r.status >= 200 && r.status < 300).map((r) => { try { const x = new URL(r.url); return x.origin === new URL(cfg.url).origin ? x.pathname : ''; } catch (e) { return ''; } })); // third-party paths replay under /_ext; externalRequests proves no live call
     const gotPaths = new Set(reqs.filter((r) => r.status >= 200 && r.status < 300).map((r) => new URL(r.url).pathname));
     const ogNotReached = [...ogPaths].filter((p) => p && p !== new URL(cfg.url).pathname && !gotPaths.has(p));
     const stall = detectLoaderStall({
