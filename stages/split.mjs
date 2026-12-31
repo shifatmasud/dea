@@ -11,6 +11,7 @@ import * as walk from 'acorn-walk';
 import * as prettier from 'prettier';
 import { log, write, writeJSON, readJSON } from '../lib/util.mjs';
 import { libOf } from '../lib/signatures.mjs';
+import { makeReadable } from '../lib/readable.mjs';
 
 const GLSL = /(void\s+main\s*\(|gl_FragColor|gl_Position|gl_FragCoord|#include\s*<|precision\s+(highp|mediump|lowp)|\buniform\s+\w+\s+\w+|\bvarying\s+\w+|\bin\s+vec[234]\s|#version\s+300)/;
 const WGSL = /(@vertex|@fragment|@compute|@group\s*\(\d+\)|@binding\s*\(|@builtin\s*\(|@location\s*\(\d+\)|fn\s+\w+\s*\([^)]*\)\s*->|var<(uniform|storage|private|workgroup)|textureSample\(|vec4<f32>|vec[234]f\b)/;
@@ -193,7 +194,7 @@ export async function split(out) {
   const all = [...js.map(([u, f]) => ({ url: u, code: fs.readFileSync(path.join(out, f.path), 'utf8'), rel: f.path })), ...inline, ...thirdJs.map(([u, f]) => ({ url: u, code: fs.readFileSync(path.join(out, f.path), 'utf8'), rel: f.path, third: true }))];
   if (!all.length) return { skipped: true, note: 'site ships no JavaScript' };
   const single = js.length === 1 || (js.length && js.map(([, f]) => f.bytes).sort((a, b) => b - a)[0] > 0.7 * js.reduce((a, [, f]) => a + f.bytes, 0));
-  const index = [], shaders = [], classes = [], problems = [], modIndex = [], graphNodes = [], fileGraph = [];
+  const index = [], shaders = [], classes = [], problems = [], modIndex = [], graphNodes = [], fileGraph = [], readableMap = [];
   let modules = 0;
   for (const f of all) {
     const base = f.url.startsWith('inline:') ? 'inline/' + safe(f.url.slice(7)) : (f.third ? 'third_party/' : '') + safe(path.basename(new URL(f.url).pathname).replace(/\.m?js$/, '') || 'index');
@@ -246,7 +247,22 @@ export async function split(out) {
       index.push(`${relName}\t${f.url}\t${g.s}\t${g.e - g.s}\t${g.vendor || ''}`);
       const cls = []; try { for (const n of tops.filter((t) => t.start >= g.s && t.end <= g.e)) walk.simple(n, { ClassDeclaration(c) { cls.push({ name: c.id?.name, sup: c.superClass ? src.slice(c.superClass.start, c.superClass.end).slice(0, 30) : '', methods: c.body.body.filter((m) => m.type === 'MethodDefinition').map((m) => m.key?.name || m.key?.value).filter(Boolean) }); } }); } catch (e) {}
       const purpose = g.vendor ? `third-party: ${g.vendor}` : cls.length ? cls.slice(0, 2).map((c) => `class ${c.name}${c.sup ? ' extends ' + c.sup : ''}` + (c.methods.length ? ` (${c.methods.slice(0, 6).join(', ')}${c.methods.length > 6 ? ', ...' : ''})` : '')).join('; ') : g.decl.length ? `defines ${g.decl.slice(0, 6).join(', ')}${g.decl.length > 6 ? ', ...' : ''}` : 'top-level code';
-      modIndex.push({ module: relName, files: written.map((w) => path.relative(path.join(out, 'modules'), w)), source: f.url, bytes: g.e - g.s, lines: body.split('\n').length, vendor: g.vendor || null, purpose });
+      // Readable copy (app modules only): guessed semantic names beside the
+      // prettified module. Shipped code and dist build never read this.
+      let readableRel = null, compHints = [];
+      if (!g.vendor && code.length < 400000) {
+        try {
+          const rd = makeReadable(body);
+          const rdBody = (await pretty(rd.code)) || rd.code;
+          readableRel = path.join('_readable', relName);
+          writeCapped(path.join(out, 'modules', readableRel),
+            `// readable copy of ${relName} (bytes ${g.s}-${g.e} of ${f.url}); guessed names, not original\n` + rdBody);
+          compHints = rd.components;
+          readableMap.push({ module: relName, readable: readableRel, source: f.url,
+            renames: rd.renames, components: rd.components, notes: rd.notes });
+        } catch (e) { readableRel = null; }
+      }
+      modIndex.push({ module: relName, files: written.map((w) => path.relative(path.join(out, 'modules'), w)), source: f.url, bytes: g.e - g.s, lines: body.split('\n').length, vendor: g.vendor || null, purpose, readable: readableRel, components: compHints });
       graphNodes.push({ id: relName, source: f.url, vendor: g.vendor || null, exports: g.decl.filter((d) => usedBy.has(d)).slice(0, 80), imports: g.importsFrom.slice(0, 120).map((n) => groups.find((h) => h.name === n)?.rel || n), shaders: [] });
       modules++;
     }
@@ -301,6 +317,11 @@ export async function split(out) {
   for (const p of Object.values(man.pages)) { const html = fs.readFileSync(path.join(out, p.path), 'utf8'); for (const m of html.matchAll(/<script[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi)) { try { entries.push({ page: p.tag, script: new URL(m[1], man.origin).href, module: /type=["']module/.test(m[0]) }); } catch (e) {} } for (const m of html.matchAll(/<link[^>]*rel=["']modulepreload["'][^>]*href=["']([^"']+)/gi)) { try { entries.push({ page: p.tag, script: new URL(m[1], man.origin).href, preload: true }); } catch (e) {} } }
   writeJSON(path.join(out, 'modules', 'graph.json'), { version: 1, entryPoints: entries, files: fileGraph, nodes: graphNodes, shaderOwners: shaders.map((s) => ({ shader: s.rel, owner: s.owner || null, uniforms: s.uniforms || [] })) });
   writeJSON(path.join(out, 'modules', 'index.json'), { version: 1, cap: CAP, note: 'One line per module. Files over the cap are split into .partN files.', modules: modIndex });
-  writeJSON(path.join(out, 'modules', 'split.json'), { modules, problems, staticShaders: shaders.length, glslStatic: shaders.filter((s) => /glsl/.test(s.kind)).length, wgslStatic: shaders.filter((s) => /wgsl/.test(s.kind)).length, runtimeGlsl: runtimeN, runtimeWgsl: runtimeW, classes: classes.length, appClasses: classes.filter((c) => !c.vendor).length });
+  if (readableMap.length) writeJSON(path.join(out, 'modules', '_readable', 'rename-map.json'),
+    { version: 1, note: 'Guessed semantic names inferred from usage, not original source. Shipped code untouched; original names/comments/types need source maps.', modules: readableMap });
+  writeJSON(path.join(out, 'modules', 'split.json'), { modules, problems,
+    readableModules: readableMap.length,
+    renames: readableMap.reduce((a, m) => a + m.renames.length, 0),
+    components: readableMap.reduce((a, m) => a + m.components.length, 0), staticShaders: shaders.length, glslStatic: shaders.filter((s) => /glsl/.test(s.kind)).length, wgslStatic: shaders.filter((s) => /wgsl/.test(s.kind)).length, runtimeGlsl: runtimeN, runtimeWgsl: runtimeW, classes: classes.length, appClasses: classes.filter((c) => !c.vendor).length });
   return { status: problems.length ? 'partial' : 'done', modules, shaders: shaders.length, runtimeShaders: runtimeN + runtimeW, wgslStatic: shaders.filter((s) => /wgsl/.test(s.kind)).length, classes: classes.length, note: problems.join('; ') };
 }

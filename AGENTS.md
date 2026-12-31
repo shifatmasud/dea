@@ -57,7 +57,7 @@ The output repo is `https://github.com/shifatmasud/<slug>-dea` (private). Read i
 2. `report.json` (or `report.md` for people).
 3. `modules/index.json`: one line per module, with purpose, bytes and files.
 4. `modules/graph.json`: entry points, imports and exports between modules, and the owner module of each shader.
-5. The files themselves: `modules/app/*`, `modules/vendor/*`, `shaders/*`, `tokens/tokens.json`, `source/original/*`.
+5. The files themselves: `modules/app/*`, `modules/vendor/*`, `shaders/*`, `tokens/tokens.json`, `source/original/*`. For minified app code, `modules/_readable/*` is a reading copy with guessed semantic names (rename map: `modules/_readable/rename-map.json`, confidence + evidence per rename; component hints in `modules/index.json`). Guessed names are never original; shipped code is untouched.
 
 Each output repo has its own `AGENTS.md` with this map and its largest modules. Files over 256 KB are split into `.partN` files. Read through the contents API: `GET /repos/shifatmasud/<slug>-dea/contents/<path>`.
 
