@@ -12,6 +12,7 @@ import { replayHandler } from '../lib/har.mjs';
 import { parseRobots, robotsAllows, normalizePageUrl, isSafeClick, detectLoaderStall, classifyWebGL2, startProbeFailures } from '../lib/discover.mjs';
 import { interactStartScreen } from '../lib/start.mjs';
 import { waitForQuiet } from '../lib/quiet.mjs';
+import { classifySimpleSite, planForView, SIMPLE_ROUTE_CAP } from '../lib/collect-plan.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
@@ -189,9 +190,9 @@ async function dismissBanners(page) {
 }
 
 // Hover links and buttons so hover-prefetched routes and chunks load. No clicks.
-async function hoverAround(page, n) {
+async function hoverAround(page, n, delayMs = 120) {
   const boxes = await page.evaluate((n) => [...document.querySelectorAll('a[href],button,[role=button],nav *')].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 4 && r.height > 4 && r.top >= 0 && r.top < innerHeight).slice(0, n).map((r) => [r.x + r.width / 2, r.y + r.height / 2]), n).catch(() => []);
-  for (const [x, y] of boxes) { await page.mouse.move(x, y, { steps: 2 }).catch(() => {}); await new Promise((r) => setTimeout(r, 120)); }
+  for (const [x, y] of boxes) { await page.mouse.move(x, y, { steps: 2 }).catch(() => {}); await new Promise((r) => setTimeout(r, delayMs)); }
 }
 
 
@@ -199,7 +200,7 @@ async function hoverAround(page, n) {
 // Descriptors are gathered in-page; the decision is the pure, tested isSafeClick. If a click
 // navigates anyway, go back. Every click is recorded in the manifest.
 const CLICK_SELECTOR = 'summary,[role="tab"],[aria-expanded],[aria-haspopup],button';
-async function safeClickAround(page, max) {
+async function safeClickAround(page, max, waitMs = 450) {
   const descriptors = await page.evaluate((sel) => [...document.querySelectorAll(sel)].map((e, i) => {
     const r = e.getBoundingClientRect();
     return { i, tag: e.tagName.toLowerCase(), type: e.getAttribute('type') || '', role: e.getAttribute('role') || '',
@@ -213,7 +214,7 @@ async function safeClickAround(page, max) {
     const before = page.url();
     const ok = await page.evaluate((sel, i) => { const e = document.querySelectorAll(sel)[i]; if (!e) return false; e.scrollIntoView({ block: 'center' }); e.click(); return true; }, CLICK_SELECTOR, d.i).catch(() => false);
     if (!ok) continue;
-    await new Promise((r) => setTimeout(r, 450));
+    await new Promise((r) => setTimeout(r, waitMs));
     if (page.url() !== before) await page.goBack({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
     clicked.push({ text: d.text, tag: d.tag, role: d.role || undefined });
   }
@@ -252,18 +253,26 @@ export async function collect(cfg, out, opts = {}) {
     try { const r = await fetch(origin + '/robots.txt', { headers: { 'user-agent': 'Mozilla/5.0 (DEA private study)' } }); if (r.ok) robots = parseRobots(await r.text()); } catch (e) {}
   }
   const maxDepth = cfg.crawlDepth ?? 3;
+  const rootUrl = queue[0]?.url;
+  let siteClass = null; // set after first root load; null = uncertain = full
+  const forceFull = cfg.collectFastPath === false || process.env.DEA_FORCE_FULL_COLLECT === '1';
   const maxPages = cfg.maxPages || 12;
   try {
     for (let qi = 0; qi < queue.length; qi++) {
       const { url: pageUrl, depth } = queue[qi];
-      if (qi > 0 && !opts.har) await new Promise((r) => setTimeout(r, cfg.crawlDelayMs ?? 400)); // polite rate limit
+      if (qi > 0 && !opts.har) await new Promise((r) => setTimeout(r, siteClass?.simple ? Math.min(cfg.crawlDelayMs ?? 400, 150) : (cfg.crawlDelayMs ?? 400))); // polite rate limit
       if (seen.has(pageUrl)) continue;
       if (seen.size >= maxPages || Date.now() > deadline) { manifest.pending.push(pageUrl); continue; }
       seen.add(pageUrl);
       if (BLOCKED_PATH.test(new URL(pageUrl).pathname)) { manifest.skipped.push({ url: pageUrl, why: 'blocked path (auth/account/admin)' }); continue; }
       if (!robotsAllows(robots, new URL(pageUrl).pathname)) { manifest.skipped.push({ url: pageUrl, why: 'robots.txt disallow' }); continue; }
       const tag = pageTag(pageUrl, origin);
-      for (const [vpName, vp] of Object.entries(cfg.viewports)) {
+      const vpEntries = Object.entries(cfg.viewports);
+      // Simple site: root gets desktop+mobile, routes desktop only.
+      const viewEntries = siteClass?.simple && pageUrl !== rootUrl ? vpEntries.slice(0, 1) : vpEntries;
+      for (const [vpName, vp] of viewEntries) {
+        const isRoot = pageUrl === rootUrl;
+        let plan = planForView({ simple: !!siteClass?.simple, isRoot, cfg });
         log(`collect ${pageUrl} @ ${vpName}`);
         const page = await browser.newPage();
         try {
@@ -335,14 +344,46 @@ export async function collect(cfg, out, opts = {}) {
         const loadCapMs = cfg.loadCapMs ?? 12000;
         await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: loadCapMs }).catch((e) => (gotoErr = e.message));
         const loadWait = await waitForQuiet({ count: () => reqs.length, quietMs: cfg.quietMs ?? 1500,
-          capMs: Math.max(0, loadCapMs - (Date.now() - loadT0)), minMs: Math.min(cfg.settleMs ?? 0, loadCapMs) });
+          capMs: Math.max(0, loadCapMs - (Date.now() - loadT0)), minMs: Math.min(siteClass ? plan.settleMs : Math.min(cfg.settleMs ?? 0, 2500), loadCapMs) });
         const dir = path.join(out, 'runtime', tag, vpName);
         mkdir(dir);
         const wall = await page.evaluate((sel, reSrc) => { const re = new RegExp(reSrc, 'i'); const t = document.title + ' ' + (document.body?.innerText || '').slice(0, 600); return !!document.querySelector(sel) || (re.test(t) && (document.body?.innerText || '').length < 3000) ? (document.title || 'challenge') : ''; }, CHALLENGE_DOM, CHALLENGE.source).catch(() => '');
         if (wall) { log(`blocked by site protection: ${pageUrl} (${wall})`); manifest.blocked.push({ url: pageUrl, viewport: vpName, title: wall }); }
         const banner = await dismissBanners(page);
         if (banner) { (manifest.banners ||= []).push({ url: pageUrl, pressed: banner }); await new Promise((r) => setTimeout(r, 600)); }
-        await hoverAround(page, 25);
+        if (!siteClass && isRoot && vpName === vpEntries[0][0]) {
+          const signals = await page.evaluate((blocked) => {
+            const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+            const canvases = [...document.querySelectorAll('canvas')];
+            const coverage = canvases.reduce((m, c) => { const r = c.getBoundingClientRect(); return Math.max(m, (r.width * r.height) / Math.max(1, innerWidth * innerHeight)); }, 0);
+            const startRe = /^(begin|start|play|enter|launch)[!.]?$/i;
+            const hasDomStart = [...document.querySelectorAll('button,a,[role=button]')].some((e) => vis(e) && !e.closest('form') && startRe.test((e.innerText || e.getAttribute('aria-label') || '').trim()));
+            const spinner = !!document.querySelector('[class*=spinner i],[class*=loader i],[class*=loading i],[role=progressbar]');
+            const D = window.__dea || {};
+            return { bodyTextLength: (document.body?.innerText || '').length, elements: document.querySelectorAll('*').length,
+              visibleLinks: [...document.querySelectorAll('a[href]')].filter(vis).length,
+              visibleControls: [...document.querySelectorAll('button,[role=button],input,select,summary')].filter(vis).length,
+              scrollRatio: document.documentElement.scrollHeight / Math.max(1, innerHeight),
+              canvases: canvases.length, canvasCoverage: coverage,
+              webglContexts: (D.contexts || []).filter((c) => /webgl/i.test(c.type || '')).length,
+              webgpu: !!(D.gpu && D.gpu.requested), draws: D.draws || 0, offscreen: D.offscreen || 0,
+              wasm: (D.wasm || []).length, workers: (D.workers || []).length + (D.sharedWorkers || []).length,
+              hasDomStart, spinner, blocked };
+          }, !!wall).catch((e) => ({ error: String(e.message || e) }));
+          siteClass = forceFull ? { simple: false, reasons: ['forced full collect'] } : classifySimpleSite(signals);
+          manifest.collectPlan = { simple: siteClass.simple, reasons: siteClass.reasons, signals,
+            routeCap: siteClass.simple ? SIMPLE_ROUTE_CAP : (cfg.discover ?? 0), views: 0 };
+          log(`collect plan: ${siteClass.simple ? 'SIMPLE fast path' : 'full careful'} — ${siteClass.reasons.join('; ')}`);
+          plan = planForView({ simple: siteClass.simple, isRoot, cfg });
+          // Uncertain/complex: top the provisional settle up to the full cfg
+          // settle so game/loader capture is unchanged.
+          if (!siteClass.simple && (cfg.settleMs ?? 0) > 2500) {
+            const remain = (cfg.settleMs ?? 0) - (Date.now() - loadT0);
+            if (remain > 0) await waitForQuiet({ count: () => reqs.length, quietMs: cfg.quietMs ?? 1500, capMs: Math.min(remain + 1500, loadCapMs), minMs: remain });
+          }
+        }
+        if (manifest.collectPlan) manifest.collectPlan.views++;
+        await hoverAround(page, plan.hover1, plan.hoverDelayMs);
         // Raw HTML as served (re-fetch is a plain GET of the same public URL).
         if (vpName === Object.keys(cfg.viewports)[0] && !opts.har) {
           try {
@@ -355,26 +396,26 @@ export async function collect(cfg, out, opts = {}) {
         }
         await page.screenshot({ path: path.join(dir, '00_loaded.png') }).catch(() => {});
         const afterLoad = await page.evaluate(() => ({ frames: __dea.frames, draws: __dea.draws, programs: __dea.programs })).catch(() => ({}));
-        const styles = await page.evaluate(sampleStyles, cfg.styleSample).catch((e) => ({ error: e.message, elements: [] }));
+        const styles = await page.evaluate(sampleStyles, plan.styleSample).catch((e) => ({ error: e.message, elements: [] }));
         const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight).catch(() => 0);
-        for (let i = 0; i < cfg.scrollSteps; i++) {
+        for (let i = 0; i < plan.scrollSteps; i++) {
           await page.mouse.move(vp.width * 0.4 + i * 10, vp.height * 0.5, { steps: 5 }).catch(() => {});
           await page.mouse.wheel({ deltaY: Math.round(vp.height * 0.8) }).catch(() => {});
-          await new Promise((r) => setTimeout(r, 900));
-          if (i % 2 === 1) await page.screenshot({ path: path.join(dir, `${String(i + 1).padStart(2, '0')}_scroll.png`) }).catch(() => {});
+          await new Promise((r) => setTimeout(r, plan.scrollWaitMs));
+          if (plan.scrollShots && i % 2 === 1) await page.screenshot({ path: path.join(dir, `${String(i + 1).padStart(2, '0')}_scroll.png`) }).catch(() => {});
         }
         // Back to top then bottom once more, to trigger lazy sections and chunks.
-        await page.evaluate(async () => { for (const y of [0, document.documentElement.scrollHeight]) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 700)); } }).catch(() => {});
-        await hoverAround(page, 15);
+        await page.evaluate(async (ms) => { for (const y of [0, document.documentElement.scrollHeight]) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, ms)); } }, plan.bottomWaitMs).catch(() => {});
+        await hoverAround(page, plan.hover2, plan.hoverDelayMs);
         if (cfg.safeClicks !== false && vpName === Object.keys(cfg.viewports)[0]) {
-          const clicked = await safeClickAround(page, cfg.maxSafeClicks ?? 12);
+          const clicked = await safeClickAround(page, plan.safeClickMax, plan.safeClickWaitMs);
           if (clicked.length) (manifest.safeClicks ||= []).push({ url: pageUrl, clicked });
           await new Promise((r) => setTimeout(r, 600));
         }
         // Start screen: press Begin/Start/Play (DOM or canvas-drawn) so the
         // second-stage loader's geometries/workers are requested and captured.
         // First viewport only; plain pages without canvas/start control skip.
-        if (cfg.startScreen !== false && vpName === Object.keys(cfg.viewports)[0]) {
+        if (cfg.startScreen !== false && !siteClass?.simple && vpName === Object.keys(cfg.viewports)[0]) {
           const rec = await interactStartScreen(page, { width: vp.width, height: vp.height, reqCount: () => reqs.length,
             budgetMs: cfg.startBudgetMs ?? 120000, quietMs: cfg.startQuietMs ?? 6000, probeWaitMs: cfg.startProbeWaitMs ?? 3000, secondStageMs: cfg.secondStageMs ?? 90000, log });
           if (rec.attempted) {
@@ -426,7 +467,7 @@ export async function collect(cfg, out, opts = {}) {
         const stall = detectLoaderStall({ snapshots, consoleErrors: consoleMsgs, failedRequests: reqs.filter((r) => r.error || r.status >= 400), webglExpected: (gl.contexts || []).length > 0 || /webgl/i.test(JSON.stringify(dom.globals || [])), bodyTextLength: endSnap.bodyTextLength || 0 });
         if (stall.stalled) { manifest.loaderStalls.push({ url: pageUrl, viewport: vpName, reasons: stall.reasons }); log(`loader stall ${pageUrl} @ ${vpName}: ${stall.reasons.join('; ')}`); }
         for (const r of reqs) manifest.runtimeRequests.push({ ...r, page: pageUrl, viewport: vpName });
-        writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, vp, elapsed: Date.now() - t0, gotoErr, loadWait, pageHeight, afterLoad, dom, gl, perf, responses: reqs, console: consoleMsgs, webgl2: manifest.webgl2, loaderStall: stall, snapshots });
+        writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, vp, collectPlan: manifest.collectPlan ? { simple: manifest.collectPlan.simple, reasons: manifest.collectPlan.reasons } : null, elapsed: Date.now() - t0, gotoErr, loadWait, pageHeight, afterLoad, dom, gl, perf, responses: reqs, console: consoleMsgs, webgl2: manifest.webgl2, loaderStall: stall, snapshots });
         writeJSON(path.join(dir, 'styles.json'), styles);
         if (shaders.length) writeJSON(path.join(dir, 'compiled_shaders.json'), shaders);
         if (tech.wgsl && tech.wgsl.length) writeJSON(path.join(dir, 'wgsl_runtime.json'), tech.wgsl);
@@ -434,11 +475,12 @@ export async function collect(cfg, out, opts = {}) {
         writeJSON(path.join(dir, 'tech.json'), tech);
         // BFS crawl: discover same-origin pages from every visited page, capped by
         // cfg.discover (extra page count), crawlDepth, robots, and blocked paths.
-        if (vpName === Object.keys(cfg.viewports)[0] && cfg.discover > 0 && depth < maxDepth) {
+        const discoverCap = siteClass?.simple ? Math.min(cfg.discover, SIMPLE_ROUTE_CAP) : cfg.discover;
+        if (vpName === Object.keys(cfg.viewports)[0] && discoverCap > 0 && depth < maxDepth) {
           const cand = [...new Set((dom.links || []).map((h) => normalizePageUrl(h, origin)).filter(Boolean))]
             .filter((h) => !seen.has(h) && !queued.has(h) && !BLOCKED_PATH.test(new URL(h).pathname) && robotsAllows(robots, new URL(h).pathname));
           manifest.linksSeen = (manifest.linksSeen || 0) + cand.length;
-          for (const h of cand) { if (discovered >= cfg.discover) break; queue.push({ url: h, depth: depth + 1 }); queued.add(h); discovered++; }
+          for (const h of cand) { if (discovered >= discoverCap) break; queue.push({ url: h, depth: depth + 1 }); queued.add(h); discovered++; }
         }
         } catch (e) {
           log(`collect error ${pageUrl} @ ${vpName}: ${e.message}`);
