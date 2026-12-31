@@ -182,3 +182,31 @@ test('auto-start evidence: counter reset + canvas gone (#29) is unavailable, not
   const ev2 = autoStartEvidence({ before, after: { ...lastGood, canvases: 0, canvasCoverage: 0 }, lastGood });
   assert.equal(ev2.snapshotUnavailable, false); assert.equal(ev2.canvases, 0);
 });
+
+test('fixture: late request during probe cycle + failed external fetch still auto-start done', { timeout: 180000 }, async () => {
+  // Townscaper deep run: one late language-source XHR during the first probe
+  // cycle permanently blocked auto-start confirmation (36 presses), and the
+  // aborted cross-origin response was never captured for replay, so verify
+  // flagged a live external call. Quiet must be judged per cycle, and the
+  // assets stage must capture runtime external GETs the browser missed.
+  const ext = http.createServer((req, res) => {
+    const body = JSON.stringify({ lang: 'en' });
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) });
+    res.end(body); // no CORS headers: browser fetch fails, server fetch works
+  });
+  await new Promise((r) => ext.listen(0, '127.0.0.1', r));
+  const extUrl = `http://localhost:${ext.address().port}/lang.json`; // different host = cross-origin
+  try {
+    const { stages, man } = await decodeFixture({
+      '/': ['text/html', GL_GAME(`fetch('/assets/world.json'); setTimeout(()=>{ fetch('/assets/late.json'); fetch('${extUrl}').catch(()=>{}); }, 6000);`)],
+      '/assets/world.json': ['application/json', '{"town":true}'],
+      '/assets/late.json': ['application/json', '{"late":true}'],
+    });
+    assert.equal(stages.collect.status, 'done', stageLine(stages));
+    assert.equal(stages.assets.status, 'done', stageLine(stages));
+    assert.equal(stages.verify.status, 'done', stageLine(stages));
+    const x = (man.startInteractions || [])[0];
+    assert.ok(x?.autoStart?.candidate && x?.autoStart?.confirmed, JSON.stringify(x));
+    assert.ok(Object.keys(man.files).some((u) => u === extUrl), 'external runtime GET captured: ' + Object.keys(man.files));
+  } finally { ext.close(); }
+});

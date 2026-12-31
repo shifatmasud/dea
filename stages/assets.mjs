@@ -140,6 +140,39 @@ export async function assets(out, cfg, { har } = {}) {
     expandVariants(); // pass 2+: JSON manifests fetched this round now populate sets
     list = prioritized([...want.keys()].filter((u) => !done.has(u))).slice(0, Math.max(0, maxN - done.size));
   }
+  // Cross-origin runtime GETs the browser missed (aborted/CORS-opaque, e.g.
+  // Townscaper language source): fetch server-side so the decoded copy can
+  // replay them locally instead of calling live. Public GET only, no
+  // credentials, analytics/bot-check hosts excluded, size/time capped.
+  const SKIP_EXT = /(google-analytics|googletagmanager|doubleclick|facebook\.net|hotjar|segment\.(io|com)|cloudflareinsights|clarity\.ms|sentry|intercom|hs-scripts|hubspot|plausible|posthog|mixpanel|amplitude|recaptcha|challenges\.cloudflare|hcaptcha|turnstile)/i;
+  let externalMissing = 0;
+  if (!har) {
+    const extWant = new Map();
+    for (const r of man.runtimeRequests || []) {
+      if (r.raw || r.method !== 'GET' || !/^https?:/.test(r.url || '')) continue;
+      if (!['fetch', 'xhr', 'script', 'stylesheet', 'other'].includes(r.type)) continue;
+      let x; try { x = new URL(r.url); } catch (e) { continue; }
+      if (own(x) || SKIP_EXT.test(x.hostname) || man.files[r.url]) continue;
+      if (!extWant.has(r.url)) extWant.set(r.url, r);
+    }
+    for (const u of [...extWant.keys()].slice(0, 50)) {
+      const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 30000);
+      try {
+        const r = await fetch(u, { signal: ac.signal, redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0 (DEA private study)', referer: man.origin } });
+        if (!r.ok) throw new Error('status ' + r.status);
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > cap || buf.length > budget) throw new Error('too big');
+        const rel = path.join('source', 'shipped', urlToRel(u));
+        write(path.join(out, rel), buf);
+        man.files[u] = { path: rel, type: 'asset', ct: r.headers.get('content-type') || '', bytes: buf.length, sourcemapHeader: '', firstParty: false, asset: true, via: 'runtime-external' };
+        have.add(u.split('?')[0]); budget -= buf.length; got++;
+        log(`assets: captured external runtime GET ${u.slice(0, 120)} (${buf.length} bytes)`);
+      } catch (e) {
+        externalMissing++;
+        noteMissed({ url: u, why: 'runtime-external', reason: 'external-runtime-fetch-failed: ' + String(e.message || e).slice(0, 80) });
+      } finally { clearTimeout(t); }
+    }
+  }
   // Byte-validate everything captured before publish: an HTML fallback saved as
   // .ktx2 must fail loudly here, not in the browser as Missing KTX 2.0 identifier.
   let capturedInvalid = 0;
@@ -163,9 +196,9 @@ export async function assets(out, cfg, { har } = {}) {
   // block: they are DEA guesses, not runtime truth.
   const unresolvedTemplates = missedList.filter((m) => m.reason === 'unresolved-template').length;
   man.assetClosure = { captured: diff.missing.length === 0 && diff.failed.length === 0
-      && unresolvedTemplates === 0 && variantMissed === 0 && capturedInvalid === 0,
+      && unresolvedTemplates === 0 && variantMissed === 0 && capturedInvalid === 0 && externalMissing === 0,
     runtimeMissing: diff.missing.length, runtimeFailed: diff.failed.length,
-    unresolvedTemplates, variantMissed, capturedInvalid };
+    unresolvedTemplates, variantMissed, capturedInvalid, externalMissing };
   for (const x of man.startInteractions || []) {
     if (x.autoStart?.candidate) {
       x.autoStart.confirmed = man.assetClosure.captured;
@@ -176,7 +209,7 @@ export async function assets(out, cfg, { har } = {}) {
   }
   writeJSON(mp, man);
   log(`assets: ${want.size} candidates, ${got} saved, ${missing} not found, ${tooBig} too big, ${invalid} invalid bytes, runtime missing ${diff.missing.length}, runtime failed ${diff.failed.length}`);
-  const loud = variantMissed + capturedInvalid + diff.missing.length + diff.failed.length;
+  const loud = variantMissed + capturedInvalid + diff.missing.length + diff.failed.length + externalMissing;
   return { status: loud ? 'partial' : 'done', candidates: want.size, saved: got, notFound: missing, tooBig, invalid, variants: variantUrls.size, variantMissed, capturedInvalid, runtimeMissing: diff.missing.length, runtimeFailed: diff.failed.length, missed: missedList.length,
     note: [want.size > maxN ? `capped at ${maxN}` : '', loud ? `${loud} variant/captured/runtime asset(s) missing, invalid or failed - see assetsMissed/runtimeDiff in manifest` : ''].filter(Boolean).join('; ') || undefined };
 }
