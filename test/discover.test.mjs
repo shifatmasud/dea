@@ -169,3 +169,18 @@ test('new URL asset after giant template (basis_transcoder wasm 404)', () => {
   assert.equal(validateAssetBytes('https://x/basis_transcoder.wasm', Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])), true);
   assert.equal(validateAssetBytes('https://x/basis_transcoder.wasm', Buffer.from('<!doctype html>')), false);
 });
+
+test('array-map kinds + helper-arg filenames (terraforma Failed to fetch)', () => {
+  const bundle = [
+    'var EV=`/assets/`;',
+    'const JV=e=>[`albedo`,`normal`].map(t=>`${e}${t}${x===`2k`?``:`_1k`}.ktx2`);',
+    'async function XV(e){let n=`${EV}terrain/terraforma/`;const i=JV(n),j=JV(`${EV}terrain/terraforma/`);',
+    'const s=async e=>{let t=await qV(`${n}${e}`);return t},c=async e=>{let t=await qV(`${n}${e}`);return t};',
+    'await Promise.all([s(`height.bin`),qV(`${n}sediment.bin`),c(`layers0.bin`),c(`layers1.bin`)]);}',
+    // unrelated later helper with same name must not borrow the terraforma dir
+    'const s2=async e=>fetch(e); s(`unrelated.bin`);',
+  ].join('');
+  const r = refs(bundle);
+  for (const f of ['albedo_1k.ktx2', 'normal_1k.ktx2', 'albedo.ktx2', 'normal.ktx2', 'height.bin', 'layers0.bin', 'layers1.bin', 'sediment.bin'])
+    assert.ok(r.includes('/assets/terrain/terraforma/' + f), f + ' in ' + JSON.stringify(r));
+});

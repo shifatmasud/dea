@@ -25,7 +25,9 @@ export async function assets(out, cfg, { har } = {}) {
   };
   for (const u of man.later || []) consider(u, 'range');
   // Scan saved text: pages, first-party JS/CSS/JSON. Files found by the scan are scanned too (a worker that loads a wasm).
-  const isText = (u, f) => (f.firstParty !== false && /(javascript|ecmascript|css|json|html|svg)/i.test(f.ct || '')) || /\.(m?js|css|json)(\?|$)/i.test(u);
+  // .gltf is JSON: its images[].uri / buffers[].uri (textures/duck_*.ktx2)
+  // resolve relative to the .gltf URL, but only if the file is scanned.
+  const isText = (u, f) => (f.firstParty !== false && /(javascript|ecmascript|css|json|html|svg|gltf)/i.test(f.ct || '')) || /\.(m?js|css|json|gltf)(\?|$)/i.test(u);
   const kindOf = (u, f) => (/css/.test(f.ct || '') || /\.css(\?|$)/.test(u) ? 'css' : 'js');
   const missedList = [];
   const allTemplates = [], allLiterals = [], allBases = new Set(), jsonValues = [], variantUrls = new Set(), allDirs = new Set(), allPatterns = new Set(), allCallDirs = {}, allTemplateFns = {}, allExcluded = new Set();
