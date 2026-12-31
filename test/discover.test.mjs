@@ -122,3 +122,34 @@ test('stem + extension templates with default-param name (hdri .hdr 404)', () =>
   assert.equal(validateAssetBytes('https://x/a_1k.hdr', Buffer.from('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n')), true);
   assert.equal(validateAssetBytes('https://x/a_1k.hdr', Buffer.from('<!doctype html>')), false);
 });
+
+import { harvestManifestNames } from '../lib/discover.mjs';
+test('local dir variable templates (duck.gltf / terrain.json JSON doctype bug)', () => {
+  const bundle = [
+    'var EV=`/assets/`;',
+    'async function KV(e){let t=`${EV}duck/`;const[n,r]=await Promise.all([qV(`${t}duck.bin.deflate`),fetch(`${t}duck.gltf`).then(e=>e.json())]);}',
+    'async function XV(e,t){let n=`${EV}terrain/terraforma/`;const r=await(await fetch(`${n}terrain.json`)).json();}',
+    // multi-hole template nearby must not inherit the duck dir
+    'const JV=e=>[`albedo`,`normal`].map(t=>`${e}${t}${x===`2k`?``:`_1k`}.ktx2`); JV(`${EV}terrain/terraforma/`)',
+  ].join('');
+  const r = refs(bundle);
+  assert.ok(r.includes('/assets/duck/duck.gltf'), JSON.stringify(r));
+  assert.ok(r.includes('/assets/duck/duck.bin.deflate'), JSON.stringify(r));
+  assert.ok(r.includes('/assets/terrain/terraforma/terrain.json'), JSON.stringify(r));
+  assert.ok(!r.some((x) => x.includes('/assets/duck/albedo')), JSON.stringify(r));
+  assert.equal(validateAssetBytes('https://x/duck.gltf', Buffer.from('{"asset":{}}')), true);
+  assert.equal(validateAssetBytes('https://x/duck.gltf', Buffer.from('<!doctype html>')), false);
+});
+
+test('manifest names enumerate same-dir variants only (luts.json -> .bin)', () => {
+  const bundle = 'var EV=`/assets/`; fetch(`/assets/lut/${e}.bin`); fetch(`${EV}lut/luts.json`)';
+  const { templates, literals, dirs, patternSets, callDirs, templateFns, excludedPatterns } = extractAssetRefs(bundle);
+  const manifestNames = harvestManifestNames([
+    { url: 'https://x.test/assets/lut/luts.json', value: [{ name: 'BlueHour', size: 32 }, { name: 'Waves', size: 32 }] },
+    { url: 'https://x.test/assets/terrain/sets.json', value: [{ name: 'aerial_beach_01', res: ['1k'] }] },
+  ]);
+  const v = expandAssetVariants({ templates, literals, sets: [], dirs, patternSets, callDirs, templateFns, excludedPatterns, manifestNames });
+  assert.ok(v.includes('/assets/lut/BlueHour.bin'), JSON.stringify(v));
+  assert.ok(v.includes('/assets/lut/Waves.bin'));
+  assert.ok(!v.includes('/assets/lut/aerial_beach_01.bin'));
+});

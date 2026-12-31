@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJSON, writeJSON, write, urlToRel, log, BLOCKED_PATH } from '../lib/util.mjs';
-import { extractAssetRefs, validateAssetBytes, harvestManifestSets, expandAssetVariants, isValidBase } from '../lib/discover.mjs';
+import { extractAssetRefs, validateAssetBytes, harvestManifestSets, harvestManifestNames, expandAssetVariants, isValidBase } from '../lib/discover.mjs';
 
 
 export async function assets(out, cfg, { har } = {}) {
@@ -35,7 +35,7 @@ export async function assets(out, cfg, { har } = {}) {
       let s; try { const b = fs.readFileSync(path.join(out, rel)); if (b.length > 30e6) continue; s = b.toString('utf8'); } catch (e) { continue; }
       const { refs, bases, missedTemplates, templates, literals, dirs, patternSets, callDirs, templateFns, excludedPatterns } = extractAssetRefs(s); excludedPatterns.forEach((p) => allExcluded.add(p)); dirs.forEach((d) => allDirs.add(d)); patternSets.forEach((p) => allPatterns.add(p)); for (const [k, v] of Object.entries(callDirs)) (allCallDirs[k] ||= []).push(...v); Object.assign(allTemplateFns, templateFns);
       allTemplates.push(...templates); allLiterals.push(...literals); bases.forEach((b) => { if (isValidBase(b)) allBases.add(b); });
-      if (/\.json(\?|$)/i.test(u)) { try { jsonValues.push(JSON.parse(s)); } catch (e) {} }
+      if (/\.json(\?|$)/i.test(u)) { try { jsonValues.push({ url: u, value: JSON.parse(s) }); } catch (e) {} }
       for (const t of missedTemplates) noteMissed({ pattern: t, from: u, reason: 'unresolved-template' });
       for (const { ref } of refs) {
         if (/^(https?:)?\/\//.test(ref) || ref.startsWith('/')) consider(new URL(ref, man.origin).href, 'scan');
@@ -60,7 +60,7 @@ export async function assets(out, cfg, { har } = {}) {
     const dirRefs = [...allTemplates, ...[...want.keys()].map((u) => new URL(u).pathname)]
       .filter((p) => /\/$/.test(p) && p.startsWith('/'));
     const before = variantUrls.size;
-    for (const v of expandAssetVariants({ templates: allTemplates, literals: allLiterals, sets, dirs: [...new Set([...dirRefs, ...allDirs])], patternSets: [...allPatterns], callDirs: allCallDirs, templateFns: allTemplateFns, excludedPatterns: [...allExcluded] })) {
+    for (const v of expandAssetVariants({ templates: allTemplates, literals: allLiterals, sets, dirs: [...new Set([...dirRefs, ...allDirs])], patternSets: [...allPatterns], callDirs: allCallDirs, templateFns: allTemplateFns, excludedPatterns: [...allExcluded], manifestNames: harvestManifestNames(jsonValues) })) {
       if (v.includes('${')) continue; // never a concrete URL
       if (v.startsWith('/')) { const u = new URL(v, man.origin).href; variantUrls.add(u); consider(u, 'variant'); }
       else {
