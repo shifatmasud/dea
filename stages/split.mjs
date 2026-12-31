@@ -252,14 +252,21 @@ export async function split(out) {
       let readableRel = null, compHints = [];
       if (!g.vendor && code.length < 400000) {
         try {
-          const rd = await makeReadableEnhanced(body);
+          // Sourcemap name recovery needs the raw whole file (positions must
+          // align with the map); only for groups covering ~the whole file.
+          let sourceMap = null, rdInput = body;
+          if (f.rel && code.length > src.length * 0.95) {
+            const mapPath = path.join(out, 'source', 'maps', f.rel.replace(/^source\/shipped\//, '') + '.map');
+            if (fs.existsSync(mapPath)) { sourceMap = fs.readFileSync(mapPath, 'utf8'); rdInput = code; }
+          }
+          const rd = await makeReadableEnhanced(rdInput, { sourceMap });
           const rdBody = (await pretty(rd.code)) || rd.code;
           readableRel = path.join('_readable', relName);
           writeCapped(path.join(out, 'modules', readableRel),
             `// readable copy of ${relName} (bytes ${g.s}-${g.e} of ${f.url}); guessed names, not original\n` + rdBody);
           compHints = rd.components;
           readableMap.push({ module: relName, readable: readableRel, source: f.url,
-            renames: rd.renames, components: rd.components, notes: rd.notes, webcrack: rd.webcrack });
+            renames: rd.renames, components: rd.components, notes: rd.notes, webcrack: rd.webcrack, wakaru: rd.wakaru });
         } catch (e) { readableRel = null; }
       }
       modIndex.push({ module: relName, files: written.map((w) => path.relative(path.join(out, 'modules'), w)), source: f.url, bytes: g.e - g.s, lines: body.split('\n').length, vendor: g.vendor || null, purpose, readable: readableRel, components: compHints });
@@ -324,6 +331,8 @@ export async function split(out) {
     renames: readableMap.reduce((a, m) => a + m.renames.length, 0),
     components: readableMap.reduce((a, m) => a + m.components.length, 0),
     webcrackApplied: readableMap.filter((m) => m.webcrack?.applied).length,
-    webcrackFallbacks: readableMap.filter((m) => m.webcrack && !m.webcrack.applied).length, staticShaders: shaders.length, glslStatic: shaders.filter((s) => /glsl/.test(s.kind)).length, wgslStatic: shaders.filter((s) => /wgsl/.test(s.kind)).length, runtimeGlsl: runtimeN, runtimeWgsl: runtimeW, classes: classes.length, appClasses: classes.filter((c) => !c.vendor).length });
+    webcrackFallbacks: readableMap.filter((m) => m.webcrack && !m.webcrack.applied).length,
+    wakaruApplied: readableMap.filter((m) => m.wakaru?.applied).length,
+    wakaruFallbacks: readableMap.filter((m) => m.wakaru && !m.wakaru.applied).length, staticShaders: shaders.length, glslStatic: shaders.filter((s) => /glsl/.test(s.kind)).length, wgslStatic: shaders.filter((s) => /wgsl/.test(s.kind)).length, runtimeGlsl: runtimeN, runtimeWgsl: runtimeW, classes: classes.length, appClasses: classes.filter((c) => !c.vendor).length });
   return { status: problems.length ? 'partial' : 'done', modules, shaders: shaders.length, runtimeShaders: runtimeN + runtimeW, wgslStatic: shaders.filter((s) => /wgsl/.test(s.kind)).length, classes: classes.length, note: problems.join('; ') };
 }
