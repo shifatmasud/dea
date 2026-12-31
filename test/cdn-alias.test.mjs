@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isStartControl, gameStartInteractions, filterAbortedServed } from '../lib/discover.mjs';
+import { isStartControl, gameStartInteractions, filterAbortedServed, shouldProbeStartScreen } from '../lib/discover.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -79,6 +79,20 @@ test('website EXPLORE press is not a game start for the verdict', () => {
   assert.deepEqual(gameStartInteractions([lusion]), []);
   assert.deepEqual(gameStartInteractions([messenger, lusion]), [messenger]);
   assert.deepEqual(gameStartInteractions(undefined), []);
+});
+
+test('PLAY REEL on a website is not a game start gate', () => {
+  // Local verify of the lusion copy pressed PLAY REEL 10x: a compound
+  // media label on a text/link-rich website, not a title-screen Begin.
+  const website = { canvases: 3, contexts: 1, draws: 9000, canvasCoverage: 1,
+    textLength: 2782, visibleLinks: 5, visibleControls: 7, scrollRatio: 1 };
+  assert.equal(shouldProbeStartScreen({ ...website, hasDomStart: true, domStartText: 'PLAY REEL' }).probe, false);
+  assert.equal(shouldProbeStartScreen({ ...website, hasDomStart: true, domStartText: 'EXPLORE' }).probe, false);
+  // Exact strong start words still probe even on a rich page, and a
+  // compound label on a game-like page still probes.
+  assert.equal(shouldProbeStartScreen({ ...website, hasDomStart: true, domStartText: 'Begin' }).probe, true);
+  assert.equal(shouldProbeStartScreen({ canvases: 1, contexts: 1, canvasCoverage: 1, textLength: 40,
+    visibleLinks: 0, visibleControls: 1, scrollRatio: 1, hasDomStart: true, domStartText: 'PLAY REEL' }).probe, true);
 });
 
 test('ERR_ABORTED verify requests rechecked against the local copy', async () => {
