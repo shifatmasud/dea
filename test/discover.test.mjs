@@ -268,6 +268,7 @@ test('start-screen gate: no-start-button websites skip canvas probing', () => {
   assert.equal(shouldProbeStartScreen({ canvases: 1, contexts: 1, canvasCoverage: 0.6, spinner: true, textLength: 60, visibleLinks: 0, visibleControls: 0, scrollRatio: 1 }).probe, true);
   // A real DOM Begin/Start control always probes, even on a content page.
   assert.equal(shouldProbeStartScreen({ canvases: 1, contexts: 1, canvasCoverage: 0.6, spinner: false, textLength: 40, visibleLinks: 0, visibleControls: 0, scrollRatio: 1 }).probe, true, 'letterboxed canvas start screen');
+  assert.equal(shouldProbeStartScreen({ canvases: 0, contexts: 2, canvasCoverage: 0, textLength: 0, visibleLinks: 0, visibleControls: 0, scrollRatio: 1 }).probe, true, 'webgl context, canvas in shadow DOM');
   assert.equal(shouldProbeStartScreen({ hasDomStart: true, canvases: 0, textLength: 5000, visibleLinks: 30, visibleControls: 30, scrollRatio: 5 }).probe, true);
 });
 
