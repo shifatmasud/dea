@@ -14,6 +14,7 @@ import { interactStartScreen } from '../lib/start.mjs';
 import { waitForQuiet } from '../lib/quiet.mjs';
 import { classifySimpleSite, planForView, SIMPLE_ROUTE_CAP } from '../lib/collect-plan.mjs';
 import { collectQueue, isChallengeAsset } from '../lib/collect-entry.mjs';
+import { navDecision } from '../lib/nav.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
@@ -178,7 +179,15 @@ function pageTag(u, origin) {
   const x = new URL(u);
   const host = x.origin === origin ? '' : x.hostname.replace(/\W+/g, '_') + '_';
   const hash = /^#\//.test(x.hash) ? '_hash_' + x.hash.slice(2).replace(/[^\w-]+/g, '_') : '';
-  return host + ((x.pathname.replace(/^\/|\/$/g, '').replace(/[^\w-]+/g, '_')) || 'home') + hash;
+  // Both-forms queue: deep (query/hash) and slashless variants of one path
+  // must not overwrite each other's runtime report / raw HTML.
+  let form = '';
+  if (x.search || (x.hash && !hash)) {
+    let h = 0; const s = x.search + x.hash;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    form = '_deep_' + h.toString(36);
+  } else if (x.pathname !== '/' && !x.pathname.endsWith('/') && !/\.[a-z0-9]+$/i.test(x.pathname)) form = '_slashless';
+  return host + ((x.pathname.replace(/^\/|\/$/g, '').replace(/[^\w-]+/g, '_')) || 'home') + hash + form;
 }
 
 const CHALLENGE = /(just a moment|attention required|verify you are human|checking your browser|are you a robot|access denied|captcha|ddos protection|security check)/i;
@@ -354,9 +363,35 @@ export async function collect(cfg, out, opts = {}) {
         // click/start-probe afterwards keep recording late requests.
         const loadT0 = Date.now();
         const loadCapMs = cfg.loadCapMs ?? 12000;
-        await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: loadCapMs }).catch((e) => (gotoErr = e.message));
+        // Issue #33: transient connection failure (origin unreachable /
+        // throttling the runner) retries with backoff; a dead blank page
+        // bails the view fast instead of settling/probing/fetching a corpse
+        // for minutes. A slow page with document/DOM alive never retries.
+        const maxNavAttempts = 1 + (cfg.navRetries ?? 2);
+        let navAttempts = 0, navDead = false;
         const dir = path.join(out, 'runtime', tag, vpName);
         mkdir(dir);
+        for (;;) {
+          navAttempts++;
+          gotoErr = '';
+          await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: loadCapMs }).catch((e) => (gotoErr = e.message));
+          if (!gotoErr || opts.har) break;
+          const dom = await page.evaluate(() => ({ bodyTextLength: (document.body?.innerText || '').length, elements: document.querySelectorAll('*').length, canvases: document.querySelectorAll('canvas').length })).catch(() => ({ bodyTextLength: 0, elements: 0, canvases: 0 }));
+          const decision = navDecision({ gotoErr, docStatus, dom, attempt: navAttempts, maxAttempts: maxNavAttempts });
+          if (decision === 'proceed') break;
+          if (decision === 'bail') { navDead = true; break; }
+          const backoff = (cfg.navRetryDelayMs ?? 2000) * 2 ** (navAttempts - 1);
+          log(`navigation failed (${gotoErr.slice(0, 120)}); retry ${navAttempts}/${maxNavAttempts - 1} in ${backoff}ms: ${pageUrl} @ ${vpName}`);
+          await new Promise((r) => setTimeout(r, backoff));
+        }
+        if (navDead) {
+          await Promise.allSettled(pending);
+          (manifest.errors ||= []).push({ url: pageUrl, viewport: vpName, error: `navigation failed after ${navAttempts} attempt(s): ${gotoErr}`.slice(0, 300) });
+          for (const r of reqs) manifest.runtimeRequests.push({ ...r, page: pageUrl, viewport: vpName });
+          writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, navDead: true, navAttempts, elapsed: Date.now() - t0, gotoErr, responses: reqs, console: consoleMsgs });
+          log(`navigation dead, bailing view fast: ${pageUrl} @ ${vpName} (${gotoErr.slice(0, 120)})`);
+          continue;
+        }
         const checkWall = () => page.evaluate((sel, reSrc) => { const re = new RegExp(reSrc, 'i'); const t = document.title + ' ' + (document.body?.innerText || '').slice(0, 600); return !!document.querySelector(sel) || (re.test(t) && (document.body?.innerText || '').length < 3000) ? (document.title || 'challenge') : ''; }, CHALLENGE_DOM, CHALLENGE.source).catch(() => '');
         // Challenge wall: detect early and bail the view — never hover, scroll,
         // safe-click or start-probe a bot check, never publish its scripts.
@@ -423,7 +458,9 @@ export async function collect(cfg, out, opts = {}) {
         if (vpName === Object.keys(cfg.viewports)[0] && !opts.har) {
           try {
             rawHtmlUrls.add(pageUrl);
-            const raw = await page.evaluate(async (u) => (await fetch(u, { credentials: 'omit' })).text(), pageUrl);
+            // Bounded: an unbounded fetch here hung ~133s per view on a
+            // dead origin (issue #33).
+            const raw = await page.evaluate(async (u) => (await fetch(u, { credentials: 'omit', signal: AbortSignal.timeout(15000) })).text(), pageUrl);
             const rel = path.join('source', 'pages', tag + '.html');
             write(path.join(out, rel), raw);
             if (!opts.har) manifest.pages[pageUrl] = { tag, path: rel, status: docStatus, headers: docHeaders };
@@ -503,7 +540,7 @@ export async function collect(cfg, out, opts = {}) {
         const stall = detectLoaderStall({ snapshots, consoleErrors: consoleMsgs, failedRequests: reqs.filter((r) => r.error || r.status >= 400), webglExpected: (gl.contexts || []).length > 0 || /webgl/i.test(JSON.stringify(dom.globals || [])), bodyTextLength: endSnap.bodyTextLength || 0 });
         if (stall.stalled) { manifest.loaderStalls.push({ url: pageUrl, viewport: vpName, reasons: stall.reasons }); log(`loader stall ${pageUrl} @ ${vpName}: ${stall.reasons.join('; ')}`); }
         for (const r of reqs) manifest.runtimeRequests.push({ ...r, page: pageUrl, viewport: vpName });
-        writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, vp, collectPlan: manifest.collectPlan ? { simple: manifest.collectPlan.simple, reasons: manifest.collectPlan.reasons } : null, elapsed: Date.now() - t0, gotoErr, loadWait, pageHeight, afterLoad, dom, gl, perf, responses: reqs, console: consoleMsgs, webgl2: manifest.webgl2, loaderStall: stall, snapshots });
+        writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, vp, collectPlan: manifest.collectPlan ? { simple: manifest.collectPlan.simple, reasons: manifest.collectPlan.reasons } : null, elapsed: Date.now() - t0, gotoErr, navAttempts, loadWait, pageHeight, afterLoad, dom, gl, perf, responses: reqs, console: consoleMsgs, webgl2: manifest.webgl2, loaderStall: stall, snapshots });
         writeJSON(path.join(dir, 'styles.json'), styles);
         if (shaders.length) writeJSON(path.join(dir, 'compiled_shaders.json'), shaders);
         if (shaderPrograms.length) writeJSON(path.join(dir, 'shader_programs.json'), shaderPrograms);

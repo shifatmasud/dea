@@ -15,6 +15,11 @@ if (!fs.existsSync(DIST)) { console.error('No dist/. Run: npm run build'); proce
 http.createServer((req, res) => {
   let p; try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch (e) { p = '/'; }
   const base = path.join(DIST, path.normalize(p).replace(/^(\.\.[/\\])+/, ''));
+  // Directory route without slash redirects to slash form (relative assets).
+  if (p !== '/' && !p.endsWith('/') && base.startsWith(DIST) && fs.existsSync(base) && fs.statSync(base).isDirectory()) {
+    res.writeHead(301, { location: p + '/' + (new URL(req.url, 'http://x').search || '') });
+    return res.end();
+  }
   const hit = [base, path.join(base, 'index.html'), base + '.html'].find((f) => f.startsWith(DIST) && fs.existsSync(f) && fs.statSync(f).isFile());
   const file = hit || path.join(DIST, '404.html');
   if (!fs.existsSync(file)) { res.writeHead(404); return res.end('not found'); }

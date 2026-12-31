@@ -18,7 +18,7 @@ import { collectQueue, entryPathOf, isChallengeAsset } from '../lib/collect-entr
 
 test('queue: default is the exact cfg.url with path, query and hash', () => {
   const cfg = loadConfig('https://oskarstalberg.com/Townscaper/?seed=1#GSB0RARueC6Snc9E0lO5nzPlfmO5ngLd');
-  assert.deepEqual(collectQueue(cfg), ['https://oskarstalberg.com/Townscaper/?seed=1#GSB0RARueC6Snc9E0lO5nzPlfmO5ngLd']);
+  assert.deepEqual(collectQueue(cfg), ['https://oskarstalberg.com/Townscaper/?seed=1#GSB0RARueC6Snc9E0lO5nzPlfmO5ngLd', 'https://oskarstalberg.com/Townscaper/'], 'exact deep first, bare companion second');
   // Root URL regression: unchanged.
   assert.deepEqual(collectQueue(loadConfig('https://example.com/')), ['https://example.com/']);
   // Explicit pages still override (resolved against cfg.url), deduped.
@@ -26,7 +26,7 @@ test('queue: default is the exact cfg.url with path, query and hash', () => {
   assert.deepEqual(collectQueue(explicit), ['https://oskarstalberg.com/', 'https://oskarstalberg.com/about']);
   // Resume pending appended after entry, deduped.
   assert.deepEqual(collectQueue(cfg, [cfg.url, 'https://oskarstalberg.com/other']),
-    [cfg.url, 'https://oskarstalberg.com/other']);
+    [cfg.url, 'https://oskarstalberg.com/Townscaper/', 'https://oskarstalberg.com/other']);
 });
 
 test('entry path + challenge asset classification', () => {
@@ -88,7 +88,7 @@ test('fixture: deep-link game under subpath whose root challenges', { timeout: 1
     assert.equal(stages.collect.status, 'done', line);
     assert.equal(stages.site.status, 'done', line);
     assert.equal(stages.verify.status, 'done', line);
-    assert.deepEqual(Object.keys(man.pages), [base + '/game/#SEED123'], 'only the deep link collected');
+    assert.deepEqual(Object.keys(man.pages).sort(), [base + '/game/#SEED123', base + '/game/'].sort(), 'both deep and bare forms collected, root wall never visited');
     assert.ok(!Object.keys(man.files).some((u) => u.includes('__challenge')), 'no challenge scripts kept');
     assert.ok(Object.keys(man.files).some((u) => u.endsWith('/game/Build/data.json')), 'relative Build asset captured');
     assert.equal(man.verify.entry, '/game/#SEED123', 'verify opened entry path+hash');

@@ -22,6 +22,7 @@ import * as tech from '../stages/tech.mjs';
 import { report, statusOf } from '../stages/report.mjs';
 import { publish } from '../stages/publish.mjs';
 import { loadHar, harToSource } from '../lib/har.mjs';
+import { publishBlockReason } from '../lib/publish-guard.mjs';
 import { writeAgentFiles } from '../lib/agent.mjs';
 
 const ALL = ['collect', 'assets', 'sourcemaps', 'detect', 'split', 'tokens', 'webgpu', 'wasm', 'workers', 'audio', 'canvas', 'dom', 'site', 'verify', 'report', 'publish'];
@@ -100,12 +101,17 @@ async function main() {
   if (har) results.unshift({ stage: 'source', ok: true, status: 'done', note: 'source: HAR import (secrets stripped; replayed offline, no live requests)', entries: har.entries });
   await run('report', () => { report(out, cfg, results); return writeAgentFiles(out, cfg, results); });
   if (stages.includes('publish')) {
-    // the publish row is predicted 'done' in the pushed files; if push fails the run status says so
+    // Issue #33: a collect-failed / no-index decode never publishes over a
+    // previous good one; the report must not predict a publish that the
+    // guard will skip.
+    const blocked = publishBlockReason(results, readJSON(path.join(out, 'source', 'manifest.json')));
     const owner = process.env.DEA_OWNER || ''; const name = a.repo || cfg.repo || `${cfg.slug}-dea`;
-    const pre = { stage: 'publish', ok: true, status: 'done', repo: owner ? `https://github.com/${owner}/${name}` : name, visibility: 'private' };
+    const pre = blocked
+      ? { stage: 'publish', ok: true, status: 'partial', skipped: true, pushed: false, repo: null, visibility: 'private', note: `publish skipped: ${blocked}; previous decode preserved` }
+      : { stage: 'publish', ok: true, status: 'done', repo: owner ? `https://github.com/${owner}/${name}` : name, visibility: 'private' };
     report(out, cfg, [...results, pre]); writeAgentFiles(out, cfg, [...results, pre]);
   }
-  await run('publish', () => publish(out, cfg, { repo: a.repo }));
+  await run('publish', () => publish(out, cfg, { repo: a.repo, results }));
   const pub = results.find((r) => r.stage === 'publish');
   const core = results.filter((r) => ['collect', 'source', 'split', 'tokens'].includes(r.stage));
   const anyNotDone = results.some((r) => r.stage !== 'publish' && ['failed', 'partial'].includes(statusOf(r)));

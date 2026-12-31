@@ -4,11 +4,19 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { log } from '../lib/util.mjs';
+import { log, readJSON } from '../lib/util.mjs';
+import { publishBlockReason } from '../lib/publish-guard.mjs';
 
 const sh = (cmd, args, o = {}) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28, ...o }).trim();
 
-export async function publish(out, cfg, { repo: repoArg } = {}) {
+export async function publish(out, cfg, { repo: repoArg, results = [] } = {}) {
+  // Issue #33 guard: never replace a previous good decode with a failed one.
+  const manifest = readJSON(path.join(out, 'source', 'manifest.json'));
+  const blocked = publishBlockReason(results, manifest);
+  if (blocked) {
+    log(`publish skipped: ${blocked}; previous decode preserved`);
+    return { status: 'partial', skipped: true, pushed: false, repo: null, visibility: 'private', note: `publish skipped: ${blocked}; previous decode preserved` };
+  }
   const owner = process.env.DEA_OWNER || sh('gh', ['api', 'user', '-q', '.login']);
   const name = repoArg || cfg.repo || `${cfg.slug}-dea`;
   const full = `${owner}/${name}`;

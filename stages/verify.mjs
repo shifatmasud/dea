@@ -25,7 +25,13 @@ export async function verify(out, cfg) {
   const server = http.createServer((req, res) => {
     const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     let file = path.join(tmp, p === '/' ? 'index.html' : p);
-    // Directory routes (/about, /spa-route) serve their index.html, like Vercel.
+    // Directory route without slash redirects to the slash form, like real
+    // static hosts: serving index at /Townscaper would resolve relative
+    // assets (Build/...) against / and 404 (issue #33 bare form).
+    if (p !== '/' && !p.endsWith('/') && file.startsWith(tmp) && fs.existsSync(file) && fs.statSync(file).isDirectory()) {
+      res.writeHead(301, { location: p + '/' + (new URL(req.url, 'http://x').search || '') });
+      return res.end();
+    }
     if (file.startsWith(tmp) && fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
     if (file.startsWith(tmp) && fs.existsSync(file) && fs.statSync(file).isFile()) {
       res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });

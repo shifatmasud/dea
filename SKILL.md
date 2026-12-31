@@ -32,3 +32,5 @@ replay, lazy chunks, worker, WASM, DOM/off-centre/keyboard start) — it does
 not prove literally every site. Out of scope, named plainly when hit:
 server-side state, auth, DRM, bot walls (never bypassed), and cross-origin
 secrets.
+Transient navigation failures (connection timeout/reset class with a blank DOM) retry with backoff and then bail the view fast; a slow page with document/DOM alive never retries. A collect-failed or no-index decode never publishes over a previous good decode (report/artifact only).
+Both forms decode whichever is given: exact URL first, then its bare-entry companion (same path, canonical slash, no query/hash; slashless companion when canonical bare was given; root is one form).
