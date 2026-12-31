@@ -106,3 +106,19 @@ test('junk bases rejected, clean root base kept (issue #7)', () => {
   assert.deepEqual(bases, ['/assets/']);
   assert.ok(r.map((x) => x.ref).includes('/assets/terrain/sets.json'));
 });
+
+test('stem + extension templates with default-param name (hdri .hdr 404)', () => {
+  const bundle = [
+    'var EV=`/assets/`; var _V=`qwantani_sunset_puresky`;',
+    'async function WV(e,t=_V){let n=`${EV}hdri/${t}_${e===`2k`?`2k`:`1k`}`;',
+    'await Promise.all([loadAsync(`${n}.hdr`),fetch(`${n}.json`)]);}',
+  ].join('');
+  const { templates, literals, dirs, patternSets, callDirs, templateFns, excludedPatterns } = extractAssetRefs(bundle);
+  const v = expandAssetVariants({ templates, literals, sets: [], dirs, patternSets, callDirs, templateFns, excludedPatterns });
+  assert.ok(v.includes('/assets/hdri/qwantani_sunset_puresky_1k.hdr'), JSON.stringify(v));
+  assert.ok(v.includes('/assets/hdri/qwantani_sunset_puresky_2k.hdr'));
+  assert.ok(v.includes('/assets/hdri/qwantani_sunset_puresky_1k.json'));
+  assert.ok(v.includes('/assets/hdri/qwantani_sunset_puresky_2k.json'));
+  assert.equal(validateAssetBytes('https://x/a_1k.hdr', Buffer.from('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n')), true);
+  assert.equal(validateAssetBytes('https://x/a_1k.hdr', Buffer.from('<!doctype html>')), false);
+});
