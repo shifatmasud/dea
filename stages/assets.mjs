@@ -93,9 +93,15 @@ export async function assets(out, cfg, { har } = {}) {
     if (variantUrls.size > before) log(`assets: ${variantUrls.size} data-driven variants enumerated (${sets.length} manifest sets)`);
   };
   expandVariants();
-  const maxN = cfg.maxScanAssets ?? 800, cap = (cfg.maxAssetMB || 25) * 1e6;
+  const maxN = cfg.maxScanAssets ?? 2500, cap = (cfg.maxAssetMB || 25) * 1e6;
+  // Priority: runtime-required and variant URLs before scan guesses. Loader
+  // setPath bases multiply bare-ref guesses (atlas.png x 6 dirs); slicing
+  // want in insertion order let guesses fill the 800 cap and starve the
+  // draco/glyph worker libs the runtime actually needed (messenger).
+  const prio = (u) => ({ runtime: 0, range: 0, variant: 1, scan: 2, 'scan-base': 3 }[want.get(u)] ?? 2);
+  const prioritized = (urls) => [...urls].sort((a, b) => prio(a) - prio(b));
   let budget = (cfg.maxTotalAssetMB ?? 500) * 1e6 - Object.values(man.files).reduce((a, f) => a + f.bytes, 0);
-  let list = [...want.keys()].slice(0, maxN);
+  let list = prioritized(want.keys()).slice(0, maxN);
   let got = 0, missing = 0, tooBig = 0, invalid = 0;
   const save = (u, buf, ct, why) => {
     const rel = path.join('source', 'shipped', urlToRel(u));
@@ -132,7 +138,7 @@ export async function assets(out, cfg, { har } = {}) {
     const fresh = list.filter((u) => man.files[u] && isText(u, man.files[u])).map((u) => [u, man.files[u].path, kindOf(u, man.files[u])]);
     scan(fresh);
     expandVariants(); // pass 2+: JSON manifests fetched this round now populate sets
-    list = [...want.keys()].filter((u) => !done.has(u)).slice(0, Math.max(0, maxN - done.size));
+    list = prioritized([...want.keys()].filter((u) => !done.has(u))).slice(0, Math.max(0, maxN - done.size));
   }
   // Byte-validate everything captured before publish: an HTML fallback saved as
   // .ktx2 must fail loudly here, not in the browser as Missing KTX 2.0 identifier.
