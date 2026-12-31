@@ -74,8 +74,15 @@ let nFiles = 0, nBytes = 0, nRewritten = 0, nSkipped = 0;
 function put(rel, buf, src) {
   if (written.has(rel)) return false;
   const dest = path.join(OUT, rel);
-  try { fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, buf); }
-  catch (e) { nSkipped++; console.warn(`skip ${rel}: ${e.code || e.message}`); return false; }
+  try {
+    // A file saved at /about must not block the page /about/index.html (and vice versa).
+    let dir = path.dirname(dest);
+    const parts = [];
+    while (dir !== OUT && dir.startsWith(OUT)) { parts.unshift(dir); dir = path.dirname(dir); }
+    for (const d of parts) { if (fs.existsSync(d) && !fs.statSync(d).isDirectory()) fs.rmSync(d, { force: true }); }
+    if (fs.existsSync(dest) && fs.statSync(dest).isDirectory()) fs.rmSync(dest, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, buf); }
+  catch (e) { nSkipped++; console.warn(`skip ${rel} from ${src}: ${e.code || e.message}`); return false; }
   written.set(rel, src); nFiles++; nBytes += buf.length; return true;
 }
 

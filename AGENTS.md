@@ -105,3 +105,18 @@ Every output repo is created private and stays private (publish re-checks and fo
 - `vercel.json`: framework none, build `npm run build`, output `dist`. Shifat imports the repo into Vercel himself. Agents never touch Vercel.
 - The `assets` stage saves images, fonts, media and lazy files (workers, wasm) the page needs; the `site` stage writes the project files and test-builds once.
 - `serve-local.mjs` stays as a fallback preview.
+
+## Success bar
+
+Any web game, website, and authless client-side web app must work with DEA:
+success means `done` only after the decoded copy verifies working (collect,
+assets, site build, and verify all pass, including crawled routes and the
+second stage behind a start screen). `partial` is a defect to fix in the
+loop, never a faked success and never an acceptable final for an in-scope
+target. The fixture matrix in `test/fixtures.test.mjs` proves the classes it
+covers (plain/multi-page, SPA history and hash routes, hero canvas,
+localStorage and authless form apps, same-origin iframe, media, API GET
+replay, lazy chunks, worker, WASM, DOM/off-centre/keyboard start) — it does
+not prove literally every site. Out of scope, named plainly when hit:
+server-side state, auth, DRM, bot walls (never bypassed), and cross-origin
+secrets.

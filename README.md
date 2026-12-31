@@ -9,3 +9,18 @@ Shifat's private, white-hat frontend decoder. It takes a public site (live, or f
 - Setup: add a `DEA_TOKEN` repo secret (a token that can create private repos and push). Without it, runs still work and the output is kept as a run artifact.
 
 Client-side code only. No logins, no backends, no bot-wall bypass. Output repos are private study copies.
+
+## Success bar
+
+Any web game, website, and authless client-side web app must work with DEA:
+success means `done` only after the decoded copy verifies working (collect,
+assets, site build, and verify all pass, including crawled routes and the
+second stage behind a start screen). `partial` is a defect to fix in the
+loop, never a faked success and never an acceptable final for an in-scope
+target. The fixture matrix in `test/fixtures.test.mjs` proves the classes it
+covers (plain/multi-page, SPA history and hash routes, hero canvas,
+localStorage and authless form apps, same-origin iframe, media, API GET
+replay, lazy chunks, worker, WASM, DOM/off-centre/keyboard start) — it does
+not prove literally every site. Out of scope, named plainly when hit:
+server-side state, auth, DRM, bot walls (never bypassed), and cross-origin
+secrets.

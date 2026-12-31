@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick, runtimeRequestDiff, detectLoaderStall, classifyWebGL2, isStartControl, startClickPoints, secondStageVerdict, shouldProbeStartScreen, startProbeFailures } from '../lib/discover.mjs';
+import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick, runtimeRequestDiff, detectLoaderStall, classifyWebGL2, isStartControl, startClickPoints, startProbePlan, secondStageVerdict, shouldProbeStartScreen, startProbeFailures } from '../lib/discover.mjs';
 
 const refs = (s) => extractAssetRefs(s).refs.map((r) => r.ref);
 
@@ -303,4 +303,15 @@ test('probe-fail is loud partial, never silent done', () => {
   // Both reached: ok. OG reached, decoded failed: partial.
   assert.equal(secondStageVerdict({ ogAttempted: true, ogReached: true, ogNewRequests: 75, attempted: true, reached: true, newRequests: 70 }).ok, true);
   assert.equal(secondStageVerdict({ ogAttempted: true, ogReached: true, ogNewRequests: 75, attempted: true, reached: false, newRequests: 0 }).ok, false);
+});
+
+test('universal coverage: hash routes are pages, fragments are not; probe plan covers keyboard + off-centre', () => {
+  assert.equal(normalizePageUrl('https://x.test/#/settings', 'https://x.test'), 'https://x.test/#/settings');
+  assert.equal(normalizePageUrl('https://x.test/about#team', 'https://x.test'), 'https://x.test/about');
+  const plan = startProbePlan(1280, 800);
+  assert.ok(plan.some((a) => a.kind === 'key' && a.key === 'Enter'));
+  assert.ok(plan.some((a) => a.kind === 'key' && a.key === 'Space'));
+  assert.ok(plan.some((a) => a.kind === 'click' && a.x < 1280 * 0.4), JSON.stringify(plan));
+  assert.ok(plan.some((a) => a.kind === 'click' && a.x > 1280 * 0.6), JSON.stringify(plan));
+  assert.equal(plan[0].label, 'lower-center'); // Messenger class still first
 });

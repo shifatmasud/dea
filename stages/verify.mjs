@@ -22,7 +22,9 @@ export async function verify(out, cfg) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dea-verify-'));
   const server = http.createServer((req, res) => {
     const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    const file = path.join(tmp, p === '/' ? 'index.html' : p);
+    let file = path.join(tmp, p === '/' ? 'index.html' : p);
+    // Directory routes (/about, /spa-route) serve their index.html, like Vercel.
+    if (file.startsWith(tmp) && fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
     if (file.startsWith(tmp) && fs.existsSync(file) && fs.statSync(file).isFile()) {
       res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
       res.end(fs.readFileSync(file));
@@ -79,7 +81,18 @@ export async function verify(out, cfg) {
     const excBeforeStart = consoleMsgs.filter((m) => m.startsWith('pageerror')).length;
     const start = cfg.startScreen === false ? { attempted: false, newRequests: 0, reached: false }
       : await interactStartScreen(page, { width: 1280, height: 800, reqCount: () => reqs.length,
-          budgetMs: cfg.startBudgetMs ?? 120000, secondStageMs: cfg.secondStageMs ?? 90000, log });
+          budgetMs: cfg.startBudgetMs ?? 120000, quietMs: cfg.startQuietMs ?? 6000, probeWaitMs: cfg.startProbeWaitMs ?? 3000, secondStageMs: cfg.secondStageMs ?? 90000, log });
+    // Visit every crawled route in the decoded copy (multi-page, SPA history
+    // and hash routes): root-only verify called broken routes "done".
+    const routes = [];
+    const routePaths = [...new Set(Object.keys(man.pages || {}).map((u) => { try { const x = new URL(u); return x.pathname + (/^#\//.test(x.hash) ? x.hash : ''); } catch (e) { return ''; } }).filter(Boolean))].slice(0, 12);
+    for (const rp of routePaths) {
+      if (rp === '/') { routes.push({ path: rp, status: 200 }); continue; }
+      const bad0 = reqs.filter((r) => r.status >= 400 || r.error).length;
+      const resp = await page.goto(base + rp, { waitUntil: 'networkidle2', timeout: 30000 }).catch(() => null);
+      await new Promise((r) => setTimeout(r, Math.min(cfg.verifyMs ?? 15000, 3000)));
+      routes.push({ path: rp, status: resp ? resp.status() : 0, bad: reqs.filter((r) => r.status >= 400 || r.error).length - bad0 });
+    }
     const s2 = await snap();
     const webgl2 = await page.evaluate(() => { try { const c = document.createElement('canvas'); const g = c.getContext('webgl2'); if (!g) return { available: false }; const d = g.getExtension('WEBGL_debug_renderer_info'); return { available: true, renderer: d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER) }; } catch (e) { return { available: false }; } }).catch(() => ({ available: false }));
     const verdict = classifyWebGL2(webgl2);
@@ -103,7 +116,7 @@ export async function verify(out, cfg) {
       attempted: !!start.attempted, reached: !!start.reached, probeError: start.error || '',
       badAfter: bad.length - badBeforeStart,
       exceptionsAfter: consoleMsgs.filter((m) => m.startsWith('pageerror')).length - excBeforeStart });
-    const result = { requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), canvases: s2.canvases, start, secondStage: second };
+    const result = { requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), canvases: s2.canvases, start, secondStage: second, routes };
     man.verify = result;
     writeJSON(path.join(out, 'source', 'manifest.json'), man);
     const loud = bad.length + (stall.stalled ? 1 : 0) + (second.ok ? 0 : 1);

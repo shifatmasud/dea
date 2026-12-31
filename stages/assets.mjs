@@ -30,7 +30,7 @@ export async function assets(out, cfg, { har } = {}) {
   // the page response handler, so the decoded game hung on its loader while
   // assets reported done. Fetch whatever runtime needed but we do not have.
   for (const r of man.runtimeRequests || []) {
-    if (r.status >= 200 && r.status < 300 && r.type !== 'document') consider(r.url, 'runtime');
+    if (!r.raw && r.status >= 200 && r.status < 300 && r.type !== 'document') consider(r.url, 'runtime');
   }
   // Scan saved text: pages, first-party JS/CSS/JSON. Files found by the scan are scanned too (a worker that loads a wasm).
   // .gltf is JSON: its images[].uri / buffers[].uri (textures/duck_*.ktx2)

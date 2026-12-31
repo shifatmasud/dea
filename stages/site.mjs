@@ -34,6 +34,7 @@ export function site(out, cfg) {
   try {
     const log = execFileSync(process.execPath, [path.join(out, 'scripts', 'build.mjs'), tmp], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5 * 60000 }).trim().split('\n').pop();
     const ok = fs.existsSync(path.join(tmp, 'index.html'));
-    return { status: ok ? 'done' : 'partial', note: ok ? log : 'build ran but made no index.html', build: 'npm run build', output: 'dist' };
+    const skipped = +(log.match(/(\d+) skipped/) || [])[1] || 0;
+    return { status: ok && !skipped ? 'done' : 'partial', note: !ok ? 'build ran but made no index.html' : skipped ? `build skipped ${skipped} file(s): ${log}` : log, build: 'npm run build', output: 'dist' };
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }

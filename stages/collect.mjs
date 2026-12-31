@@ -166,7 +166,8 @@ function domOutline(maxDepth) {
 function pageTag(u, origin) {
   const x = new URL(u);
   const host = x.origin === origin ? '' : x.hostname.replace(/\W+/g, '_') + '_';
-  return host + ((x.pathname.replace(/^\/|\/$/g, '').replace(/[^\w-]+/g, '_')) || 'home');
+  const hash = /^#\//.test(x.hash) ? '_hash_' + x.hash.slice(2).replace(/[^\w-]+/g, '_') : '';
+  return host + ((x.pathname.replace(/^\/|\/$/g, '').replace(/[^\w-]+/g, '_')) || 'home') + hash;
 }
 
 const CHALLENGE = /(just a moment|attention required|verify you are human|checking your browser|are you a robot|access denied|captcha|ddos protection|security check)/i;
@@ -266,7 +267,7 @@ export async function collect(cfg, out, opts = {}) {
         const page = await browser.newPage();
         try {
         if (opts.har) { await page.setRequestInterception(true); page.on('request', replayHandler(opts.har)); }
-        const reqs = [], consoleMsgs = [], pending = [];
+        const reqs = [], consoleMsgs = [], pending = [], rawHtmlUrls = new Set();
         const t0 = Date.now();
         let docStatus = 0, docHeaders = {};
         page.on('console', (m) => consoleMsgs.length < 400 && consoleMsgs.push(m.type() + ': ' + m.text().slice(0, 300)));
@@ -298,16 +299,19 @@ export async function collect(cfg, out, opts = {}) {
         page.on('response', (r) => {
           const req = r.request(); const u = r.url(); const h = r.headers(); const type = req.resourceType();
           const ct = h['content-type'] || '';
-          reqs.push({ t: Date.now() - t0, status: r.status(), type, method: req.method(), len: +(h['content-length'] || 0), ct: ct.slice(0, 50), url: u.slice(0, 500) });
+          reqs.push({ t: Date.now() - t0, status: r.status(), type, method: req.method(), len: +(h['content-length'] || 0), ct: ct.slice(0, 50), url: u.slice(0, 500), ...(rawHtmlUrls.has(u) ? { raw: true } : {}) });
           if (req.method() === 'GET' && r.status() === 206 && /^https?:/.test(u)) { manifest.later ||= []; if (!manifest.later.includes(u)) manifest.later.push(u); return; } // range piece: the assets stage fetches it whole
           if (req.method() !== 'GET' || !/^https?:/.test(u) || r.status() < 200 || r.status() >= 300) return;
           if (type === 'document' && req.frame() === page.mainFrame() && !docStatus) { docStatus = r.status(); docHeaders = h; }
-          if (manifest.files[u]) return;
+          if (manifest.files[u] || rawHtmlUrls.has(u)) return; // raw-HTML re-fetch is the page, not a shipped file (it collided with <route>/index.html in build)
           if (SKIP_HOSTS.test(new URL(u).hostname)) { if (!manifest.thirdParty.includes(u)) manifest.thirdParty.push(u); return; }
           const code = (KEEP_TYPES.has(type) && KEEP_CT.test(ct)) || type === 'script' || type === 'stylesheet' || /\.(m?js|css|wasm|map|glsl|frag|vert|wgsl)(\?|$)/i.test(u);
+          // Same-origin iframe documents are part of the app: without saving
+          // them the decoded copy 404s the frame (fixture-proved).
+          const frameDoc = type === 'document' && req.frame() !== page.mainFrame() && new URL(u).origin === origin;
           // Assets (images, fonts, media, models, binary fetches) are kept too, so the output can be built and deployed as a working copy.
-          const asset = !code && cfg.assets !== false && ASSET_TYPES.has(type);
-          if ((!code && !asset) || type === 'document') return;
+          const asset = frameDoc || (!code && cfg.assets !== false && ASSET_TYPES.has(type));
+          if ((!code && !asset) || (type === 'document' && !frameDoc)) return;
           if (+(h['content-length'] || 0) > cfg.maxAssetMB * 1e6) { manifest.skipped.push({ url: u, why: 'too big' }); return; }
           pending.push(r.buffer().then((buf) => {
             if (manifest.files[u] || buf.length > cfg.maxAssetMB * 1e6) return;
@@ -333,6 +337,7 @@ export async function collect(cfg, out, opts = {}) {
         // Raw HTML as served (re-fetch is a plain GET of the same public URL).
         if (vpName === Object.keys(cfg.viewports)[0] && !opts.har) {
           try {
+            rawHtmlUrls.add(pageUrl);
             const raw = await page.evaluate(async (u) => (await fetch(u, { credentials: 'omit' })).text(), pageUrl);
             const rel = path.join('source', 'pages', tag + '.html');
             write(path.join(out, rel), raw);
@@ -362,7 +367,7 @@ export async function collect(cfg, out, opts = {}) {
         // First viewport only; plain pages without canvas/start control skip.
         if (cfg.startScreen !== false && vpName === Object.keys(cfg.viewports)[0]) {
           const rec = await interactStartScreen(page, { width: vp.width, height: vp.height, reqCount: () => reqs.length,
-            budgetMs: cfg.startBudgetMs ?? 120000, secondStageMs: cfg.secondStageMs ?? 90000, log });
+            budgetMs: cfg.startBudgetMs ?? 120000, quietMs: cfg.startQuietMs ?? 6000, probeWaitMs: cfg.startProbeWaitMs ?? 3000, secondStageMs: cfg.secondStageMs ?? 90000, log });
           if (rec.attempted) {
             (manifest.startInteractions ||= []).push({ url: pageUrl, ...rec });
             log(`start-screen ${pageUrl}: ${rec.clicked.length} press(es), ${rec.newRequests} second-stage request(s), reached=${rec.reached}`);
