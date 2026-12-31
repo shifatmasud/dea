@@ -153,3 +153,19 @@ test('manifest names enumerate same-dir variants only (luts.json -> .bin)', () =
   assert.ok(v.includes('/assets/lut/Waves.bin'));
   assert.ok(!v.includes('/assets/lut/aerial_beach_01.bin'));
 });
+
+test('new URL asset after giant template (basis_transcoder wasm 404)', () => {
+  const bundle = [
+    'var blob=`' + 'A'.repeat(5000) + '`,eB=`display-p3`;',
+    'var nB=new URL(`/assets/basis_transcoder-VXdx5NbI.wasm`,``+import.meta.url).toString(),',
+    'rB=new URL(`/assets/basis_transcoder-o4Hde_L7.js`,``+import.meta.url).toString();',
+    'var w=new Worker(new URL("./chunks/boot.worker-abc.js",import.meta.url));',
+    'fetch(`${EV}terrain/sets.json`); var EV=`/assets/`;',
+  ].join('');
+  const r = refs(bundle);
+  assert.ok(r.includes('/assets/basis_transcoder-VXdx5NbI.wasm'), JSON.stringify(r));
+  assert.ok(r.includes('/assets/basis_transcoder-o4Hde_L7.js'), JSON.stringify(r));
+  assert.ok(r.includes('./chunks/boot.worker-abc.js'), JSON.stringify(r));
+  assert.equal(validateAssetBytes('https://x/basis_transcoder.wasm', Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])), true);
+  assert.equal(validateAssetBytes('https://x/basis_transcoder.wasm', Buffer.from('<!doctype html>')), false);
+});
