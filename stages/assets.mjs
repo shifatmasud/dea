@@ -64,14 +64,19 @@ export async function assets(out, cfg, { har } = {}) {
       if (v.includes('${')) continue; // never a concrete URL
       if (v.startsWith('/')) { const u = new URL(v, man.origin).href; variantUrls.add(u); consider(u, 'variant'); }
       else {
-        // Prefer the base the site actually uses for this directory (a known
+        // Prefer the base the site actually uses for this directory (a captured
         // /assets/terrain/sets.json proves terrain/ lives under /assets/, not
-        // under every other harvested base like /assets/audio/).
+        // under every other harvested base like /assets/audio/). Only captured
+        // (`have`) paths prove a base: `want` holds unproven scan-base guesses
+        // (e.g. /assets/audio/terrain/pebbles.ktx2), and letting them match
+        // enumerated every terrain variant under the wrong base too, so 18
+        // wrong-base 404s reported partial while every real file was captured
+        // (issue #8). Shortest matching base wins if several are proven.
         const bases = [...allBases].filter(isValidBase);
         const seg = v.split('/')[0] + '/';
-        const known = [...have, ...want.keys()].map((u) => { try { return new URL(u).pathname; } catch (e) { return ''; } });
-        const matching = bases.filter((b) => known.some((p) => p.startsWith(b + seg)));
-        const use = matching.length ? matching : (bases.length ? [bases.sort((a, b) => a.length - b.length)[0]] : ['/assets/']);
+        const known = [...have].map((u) => { try { return new URL(u).pathname; } catch (e) { return ''; } });
+        const matching = bases.filter((b) => known.some((p) => p.startsWith(b + seg))).sort((a, b) => a.length - b.length);
+        const use = matching.length ? [matching[0]] : (bases.length ? [bases.sort((a, b) => a.length - b.length)[0]] : ['/assets/']);
         for (const base of use) { const u = new URL(base + v, man.origin).href; variantUrls.add(u); consider(u, 'variant'); }
       }
     }

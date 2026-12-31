@@ -13,7 +13,7 @@ test('two-pass variants: sets.json fetched first, terrain variants captured', as
   const origin = 'https://site.test';
   const bundle = [
     'var EV=`/assets/`; var BAD=`/* Recursion detected. */`; var AU=`/assets/audio/`;',
-    'fetch(`${EV}terrain/sets.json`)',
+    'fetch(`${EV}terrain/sets.json`); a(`terrain/pebbles.ktx2`,4);', // bare literal -> scan-base guesses incl. /assets/audio/terrain/pebbles.ktx2 in want (issue #8)
     'const a=(t,n,r)=>`terrain/${t}_${n}_${r?`luma`:`albedo`}.ktx2`',
     'const P=new Set([`fluid_ns`,`porous_surf`]); const nv=e=>`${EV}foam/foam_${e}.ktx2`',
   ].join(';');
@@ -52,7 +52,10 @@ test('two-pass variants: sets.json fetched first, terrain variants captured', as
     assert.ok(man.files[origin + '/assets/foam/foam_porous_surf.ktx2']);
     // No garbage: no literal holes, no junk/audio-base variant URLs fetched.
     assert.ok(fetched.every((u) => !u.includes('${') && !u.includes('Recursion')), JSON.stringify(fetched));
-    assert.ok(!fetched.some((u) => u.includes('/assets/audio/terrain/')), JSON.stringify(fetched));
+    // Issue #8: the scan-base guess /assets/audio/terrain/pebbles.ktx2 sitting in
+    // `want` must not prove /assets/audio/ as a variant base. Only captured
+    // (`have`) paths prove a base, so no audio-base terrain variants are tried.
+    assert.ok(!fetched.some((u) => /\/assets\/audio\/terrain\/.*(albedo|luma)/.test(u)), JSON.stringify(fetched));
     assert.equal(r.variantMissed, 0);
     assert.equal(r.status, 'done');
   } finally {
