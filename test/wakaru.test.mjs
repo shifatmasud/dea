@@ -35,7 +35,7 @@ test('wakaru: sourcemap identifier recovery restores original name', async () =>
 });
 
 test('wakaru: forced failure falls back, readable copy still produced', async () => {
-  const src = `const e=document.querySelector('.hero');e.addEventListener('click',(t)=>{t.preventDefault()});`;
+  const src = `function _asyncToGenerator(n){return n}const e=document.querySelector('.hero');e.addEventListener('click',(t)=>{t.preventDefault()});`;
   const out = await makeReadableEnhanced(src, { forceWakaruFail: true });
   assert.equal(out.wakaru.applied, false);
   assert.ok(out.wakaru.notes.some((n) => /fallback/i.test(n)));

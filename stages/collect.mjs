@@ -11,6 +11,7 @@ import { log, mkdir, write, writeJSON, readJSON, urlToRel, BLOCKED_PATH } from '
 import { replayHandler } from '../lib/har.mjs';
 import { parseRobots, robotsAllows, normalizePageUrl, isSafeClick, detectLoaderStall, classifyWebGL2, startProbeFailures } from '../lib/discover.mjs';
 import { interactStartScreen } from '../lib/start.mjs';
+import { waitForQuiet } from '../lib/quiet.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
@@ -325,8 +326,16 @@ export async function collect(cfg, out, opts = {}) {
         if (vp.isMobile) await page.setUserAgent('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36');
         await page.evaluateOnNewDocument(instrument);
         let gotoErr = '';
-        await page.goto(pageUrl, { waitUntil: 'networkidle2', timeout: 90000 }).catch((e) => (gotoErr = e.message));
-        await new Promise((r) => setTimeout(r, cfg.settleMs));
+        // Fast path: domcontentloaded + quiet-wait (no new requests 1.5s),
+        // total load wait capped ~12s. networkidle2 burned its full 90s
+        // timeout per view on analytics/chat/websocket pages. settleMs is
+        // the minimum post-load wait, inside the cap; hover/scroll/safe-
+        // click/start-probe afterwards keep recording late requests.
+        const loadT0 = Date.now();
+        const loadCapMs = cfg.loadCapMs ?? 12000;
+        await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: loadCapMs }).catch((e) => (gotoErr = e.message));
+        const loadWait = await waitForQuiet({ count: () => reqs.length, quietMs: cfg.quietMs ?? 1500,
+          capMs: Math.max(0, loadCapMs - (Date.now() - loadT0)), minMs: Math.min(cfg.settleMs ?? 0, loadCapMs) });
         const dir = path.join(out, 'runtime', tag, vpName);
         mkdir(dir);
         const wall = await page.evaluate((sel, reSrc) => { const re = new RegExp(reSrc, 'i'); const t = document.title + ' ' + (document.body?.innerText || '').slice(0, 600); return !!document.querySelector(sel) || (re.test(t) && (document.body?.innerText || '').length < 3000) ? (document.title || 'challenge') : ''; }, CHALLENGE_DOM, CHALLENGE.source).catch(() => '');
@@ -417,7 +426,7 @@ export async function collect(cfg, out, opts = {}) {
         const stall = detectLoaderStall({ snapshots, consoleErrors: consoleMsgs, failedRequests: reqs.filter((r) => r.error || r.status >= 400), webglExpected: (gl.contexts || []).length > 0 || /webgl/i.test(JSON.stringify(dom.globals || [])), bodyTextLength: endSnap.bodyTextLength || 0 });
         if (stall.stalled) { manifest.loaderStalls.push({ url: pageUrl, viewport: vpName, reasons: stall.reasons }); log(`loader stall ${pageUrl} @ ${vpName}: ${stall.reasons.join('; ')}`); }
         for (const r of reqs) manifest.runtimeRequests.push({ ...r, page: pageUrl, viewport: vpName });
-        writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, vp, elapsed: Date.now() - t0, gotoErr, pageHeight, afterLoad, dom, gl, perf, responses: reqs, console: consoleMsgs, webgl2: manifest.webgl2, loaderStall: stall, snapshots });
+        writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, vp, elapsed: Date.now() - t0, gotoErr, loadWait, pageHeight, afterLoad, dom, gl, perf, responses: reqs, console: consoleMsgs, webgl2: manifest.webgl2, loaderStall: stall, snapshots });
         writeJSON(path.join(dir, 'styles.json'), styles);
         if (shaders.length) writeJSON(path.join(dir, 'compiled_shaders.json'), shaders);
         if (tech.wgsl && tech.wgsl.length) writeJSON(path.join(dir, 'wgsl_runtime.json'), tech.wgsl);

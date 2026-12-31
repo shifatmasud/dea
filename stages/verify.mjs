@@ -12,6 +12,7 @@ import puppeteer from 'puppeteer';
 import { readJSON, writeJSON, log } from '../lib/util.mjs';
 import { detectLoaderStall, classifyWebGL2, secondStageVerdict } from '../lib/discover.mjs';
 import { interactStartScreen } from '../lib/start.mjs';
+import { waitForQuiet } from '../lib/quiet.mjs';
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ktx2': 'image/ktx2', '.ogg': 'audio/ogg', '.mp3': 'audio/mpeg', '.woff2': 'font/woff2', '.woff': 'font/woff' };
 
@@ -71,10 +72,25 @@ export async function verify(out, cfg) {
       if (ot) HTMLCanvasElement.prototype.transferControlToOffscreen = function () { window.__dea.offscreen++; return ot.call(this); };
     }).catch(() => {});
     await page.setViewport({ width: 1280, height: 800 });
-    await page.goto(base + '/', { waitUntil: 'networkidle2', timeout: 90000 }).catch(() => {});
+    // Fast path: domcontentloaded + quiet-wait, root load capped ~8s
+    // (networkidle2 could burn 90s). Game-like pages (OG start probe
+    // attempted or loader stall) keep the full wait + start probe below;
+    // plain pages wait quiet+2s, minimum 5s. Explicit cfg.verifyMs wins.
+    const rootT0 = Date.now();
+    const rootCapMs = cfg.verifyLoadCapMs ?? 8000;
+    await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: rootCapMs }).catch(() => {});
     const snap = async () => page.evaluate(() => ({ canvases: document.querySelectorAll('canvas').length, bodyTextLength: (document.body?.innerText || '').length })).catch(() => ({ canvases: 0, bodyTextLength: 0 }));
     const s1 = await snap();
-    await new Promise((r) => setTimeout(r, Math.min(cfg.verifyMs ?? 15000, 30000)));
+    const gameLike = (man.startInteractions || []).some((x) => x.attempted) || (man.loaderStalls || []).length > 0;
+    if (cfg.verifyMs != null) {
+      await new Promise((r) => setTimeout(r, Math.min(cfg.verifyMs, 30000)));
+    } else if (gameLike) {
+      await new Promise((r) => setTimeout(r, 15000));
+    } else {
+      await waitForQuiet({ count: () => reqs.length, quietMs: cfg.quietMs ?? 1500,
+        capMs: Math.max(0, rootCapMs - 2000 - (Date.now() - rootT0)), minMs: 3000 });
+      await new Promise((r) => setTimeout(r, 2000)); // quiet + 2s, 5s floor, 8s root cap
+    }
     // Press through the start screen: title-only verification missed the
     // second-stage loader hang (messenger Begin -> .drc geometries 404).
     const badBeforeStart = reqs.filter((r) => r.status >= 400 || r.error).length;
@@ -89,8 +105,12 @@ export async function verify(out, cfg) {
     for (const rp of routePaths) {
       if (rp === '/') { routes.push({ path: rp, status: 200 }); continue; }
       const bad0 = reqs.filter((r) => r.status >= 400 || r.error).length;
-      const resp = await page.goto(base + rp, { waitUntil: 'networkidle2', timeout: 30000 }).catch(() => null);
-      await new Promise((r) => setTimeout(r, Math.min(cfg.verifyMs ?? 15000, 3000)));
+      const routeT0 = Date.now();
+      const routeCapMs = cfg.verifyRouteCapMs ?? 5000;
+      const resp = await page.goto(base + rp, { waitUntil: 'domcontentloaded', timeout: routeCapMs }).catch(() => null);
+      await waitForQuiet({ count: () => reqs.length, quietMs: cfg.quietMs ?? 1500,
+        capMs: Math.max(0, routeCapMs - (Date.now() - routeT0)),
+        minMs: Math.min(cfg.verifyMs ?? 0, 3000) });
       routes.push({ path: rp, status: resp ? resp.status() : 0, bad: reqs.filter((r) => r.status >= 400 || r.error).length - bad0 });
     }
     const s2 = await snap();
