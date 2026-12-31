@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick, runtimeRequestDiff, detectLoaderStall, classifyWebGL2 } from '../lib/discover.mjs';
+import { extractAssetRefs, validateAssetBytes, parseRobots, robotsAllows, normalizePageUrl, isSafeClick, runtimeRequestDiff, detectLoaderStall, classifyWebGL2, isStartControl, startClickPoints, secondStageVerdict } from '../lib/discover.mjs';
 
 const refs = (s) => extractAssetRefs(s).refs.map((r) => r.ref);
 
@@ -239,4 +239,27 @@ test('loader setPath bases resolve bare textures (messenger atlas/uvchecker)', (
   assert.ok(bases.includes('/assets/libs/basis/'), JSON.stringify(bases));
   const r = refs(bundle);
   assert.ok(r.includes('atlas.png') && r.includes('uv/uvchecker-srgb.png'), JSON.stringify(r));
+});
+
+test('start-screen controls + canvas probe points (messenger Begin)', () => {
+  assert.equal(isStartControl({ tag: 'button', text: 'Begin', visible: true }), true);
+  assert.equal(isStartControl({ tag: 'div', text: '', cls: 'start-button', visible: true }), true);
+  assert.equal(isStartControl({ tag: 'button', text: 'Start checkout', visible: true }), false);
+  assert.equal(isStartControl({ tag: 'button', text: 'Begin', visible: true, inForm: true }), false);
+  assert.equal(isStartControl({ tag: 'a', text: 'Play', href: 'https://other.test/', visible: true }), false);
+  assert.equal(isStartControl({ tag: 'div', text: '', cls: 'restart-icon', visible: true }), false);
+  const pts = startClickPoints(1280, 800);
+  assert.deepEqual(pts[0], { x: 640, y: 696, label: 'lower-center' });
+});
+
+test('second-stage verdict: title-only is not gameplay', () => {
+  // OG Begin loaded 75 more; decoded never pressed / pressed but nothing loaded
+  assert.equal(secondStageVerdict({ ogNewRequests: 75, newRequests: 0 }).ok, false);
+  // decoded reached second stage but geometries 404 + exceptions
+  const bad = secondStageVerdict({ ogNewRequests: 75, newRequests: 70, badAfter: 70, exceptionsAfter: 3 });
+  assert.equal(bad.reached, true); assert.equal(bad.ok, false);
+  // clean second stage
+  assert.equal(secondStageVerdict({ ogNewRequests: 75, newRequests: 75 }).ok, true);
+  // plain site, no start screen either side
+  assert.equal(secondStageVerdict({}).ok, true);
 });

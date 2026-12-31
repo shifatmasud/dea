@@ -25,7 +25,7 @@ import { loadHar, harToSource } from '../lib/har.mjs';
 import { writeAgentFiles } from '../lib/agent.mjs';
 
 const ALL = ['collect', 'assets', 'sourcemaps', 'detect', 'split', 'tokens', 'webgpu', 'wasm', 'workers', 'audio', 'canvas', 'dom', 'site', 'verify', 'report', 'publish'];
-const TIMEOUT_MIN = { collect: 0, assets: 20, site: 6, verify: 6, sourcemaps: 10, detect: 2, split: 20, tokens: 5, webgpu: 2, wasm: 10, workers: 5, audio: 2, canvas: 2, dom: 2, report: 2, publish: 15 };
+const TIMEOUT_MIN = { collect: 0, assets: 20, site: 6, verify: 10, sourcemaps: 10, detect: 2, split: 20, tokens: 5, webgpu: 2, wasm: 10, workers: 5, audio: 2, canvas: 2, dom: 2, report: 2, publish: 15 };
 
 function args(argv) {
   const a = { _: [] };

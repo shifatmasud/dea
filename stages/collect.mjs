@@ -10,6 +10,7 @@ import path from 'node:path';
 import { log, mkdir, write, writeJSON, readJSON, urlToRel, BLOCKED_PATH } from '../lib/util.mjs';
 import { replayHandler } from '../lib/har.mjs';
 import { parseRobots, robotsAllows, normalizePageUrl, isSafeClick, detectLoaderStall, classifyWebGL2 } from '../lib/discover.mjs';
+import { interactStartScreen } from '../lib/start.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
@@ -355,6 +356,18 @@ export async function collect(cfg, out, opts = {}) {
           const clicked = await safeClickAround(page, cfg.maxSafeClicks ?? 12);
           if (clicked.length) (manifest.safeClicks ||= []).push({ url: pageUrl, clicked });
           await new Promise((r) => setTimeout(r, 600));
+        }
+        // Start screen: press Begin/Start/Play (DOM or canvas-drawn) so the
+        // second-stage loader's geometries/workers are requested and captured.
+        // First viewport only; plain pages without canvas/start control skip.
+        if (cfg.startScreen !== false && vpName === Object.keys(cfg.viewports)[0]) {
+          const rec = await interactStartScreen(page, { width: vp.width, height: vp.height, reqCount: () => reqs.length,
+            budgetMs: cfg.startBudgetMs ?? 120000, secondStageMs: cfg.secondStageMs ?? 90000, log });
+          if (rec.attempted) {
+            (manifest.startInteractions ||= []).push({ url: pageUrl, ...rec });
+            log(`start-screen ${pageUrl}: ${rec.clicked.length} press(es), ${rec.newRequests} second-stage request(s), reached=${rec.reached}`);
+            await page.screenshot({ path: path.join(dir, '99_after_start.png') }).catch(() => {});
+          }
         }
         const rendered = await page.content().catch(() => '');
         write(path.join(dir, 'rendered.html'), rendered);

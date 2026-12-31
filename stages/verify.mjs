@@ -10,7 +10,8 @@ import path from 'node:path';
 import { execFileSync } from 'child_process';
 import puppeteer from 'puppeteer';
 import { readJSON, writeJSON, log } from '../lib/util.mjs';
-import { detectLoaderStall, classifyWebGL2 } from '../lib/discover.mjs';
+import { detectLoaderStall, classifyWebGL2, secondStageVerdict } from '../lib/discover.mjs';
+import { interactStartScreen } from '../lib/start.mjs';
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ktx2': 'image/ktx2', '.ogg': 'audio/ogg', '.mp3': 'audio/mpeg', '.woff2': 'font/woff2', '.woff': 'font/woff' };
 
@@ -54,11 +55,31 @@ export async function verify(out, cfg) {
       cdp.on('Network.responseReceived', (ev) => { if (ev.sessionId) reqs.push({ t: Date.now() - t0, status: ev.response.status, type: 'worker', url: ev.response.url, worker: true }); });
       await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
     } catch (e) {}
+    // Minimal WebGL signal so start-screen probing knows this is a game-like
+    // page even when the canvas is offscreen (no DOM canvas, messenger class).
+    await page.evaluateOnNewDocument(() => {
+      window.__dea = { contexts: [], draws: 0, offscreen: 0 };
+      const og = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+        const ctx = og.call(this, type, attrs);
+        try { if (ctx && /webgl|webgpu/.test(type)) window.__dea.contexts.push({ type }); } catch (e) {}
+        return ctx;
+      };
+      const ot = HTMLCanvasElement.prototype.transferControlToOffscreen;
+      if (ot) HTMLCanvasElement.prototype.transferControlToOffscreen = function () { window.__dea.offscreen++; return ot.call(this); };
+    }).catch(() => {});
     await page.setViewport({ width: 1280, height: 800 });
     await page.goto(base + '/', { waitUntil: 'networkidle2', timeout: 90000 }).catch(() => {});
     const snap = async () => page.evaluate(() => ({ canvases: document.querySelectorAll('canvas').length, bodyTextLength: (document.body?.innerText || '').length })).catch(() => ({ canvases: 0, bodyTextLength: 0 }));
     const s1 = await snap();
     await new Promise((r) => setTimeout(r, Math.min(cfg.verifyMs ?? 15000, 30000)));
+    // Press through the start screen: title-only verification missed the
+    // second-stage loader hang (messenger Begin -> .drc geometries 404).
+    const badBeforeStart = reqs.filter((r) => r.status >= 400 || r.error).length;
+    const excBeforeStart = consoleMsgs.filter((m) => m.startsWith('pageerror')).length;
+    const start = cfg.startScreen === false ? { attempted: false, newRequests: 0, reached: false }
+      : await interactStartScreen(page, { width: 1280, height: 800, reqCount: () => reqs.length,
+          budgetMs: cfg.startBudgetMs ?? 120000, secondStageMs: cfg.secondStageMs ?? 90000, log });
     const s2 = await snap();
     const webgl2 = await page.evaluate(() => { try { const c = document.createElement('canvas'); const g = c.getContext('webgl2'); if (!g) return { available: false }; const d = g.getExtension('WEBGL_debug_renderer_info'); return { available: true, renderer: d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER) }; } catch (e) { return { available: false }; } }).catch(() => ({ available: false }));
     const verdict = classifyWebGL2(webgl2);
@@ -75,13 +96,17 @@ export async function verify(out, cfg) {
       webglExpected: !!(man.webgl2 && man.webgl2.ok) || (man.loaderStalls || []).length > 0,
       bodyTextLength: s2.bodyTextLength,
     });
-    const result = { requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), canvases: s2.canvases };
+    const ogNewRequests = Math.max(0, ...(man.startInteractions || []).map((x) => x.newRequests || 0));
+    const second = secondStageVerdict({ ogNewRequests, newRequests: start.newRequests || 0,
+      badAfter: bad.length - badBeforeStart,
+      exceptionsAfter: consoleMsgs.filter((m) => m.startsWith('pageerror')).length - excBeforeStart });
+    const result = { requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), canvases: s2.canvases, start, secondStage: second };
     man.verify = result;
     writeJSON(path.join(out, 'source', 'manifest.json'), man);
-    const loud = bad.length + (stall.stalled ? 1 : 0);
-    log(`verify: ${reqs.length} requests, ${bad.length} bad, stall=${stall.stalled}, webgl2=${verdict.note}`);
+    const loud = bad.length + (stall.stalled ? 1 : 0) + (second.ok ? 0 : 1);
+    log(`verify: ${reqs.length} requests, ${bad.length} bad, stall=${stall.stalled}, start presses=${(start.clicked || []).length} second-stage=${start.newRequests || 0} reached=${second.reached}, webgl2=${verdict.note}`);
     return { status: loud ? 'partial' : 'done', requests: reqs.length, bad: bad.length, ogNotReached: ogNotReached.length,
-      note: [bad.length && `decoded copy failed ${bad.length} request(s): ${result.bad.slice(0, 5).map((b) => b.url).join(', ')}`, stall.stalled && `loader stall: ${stall.reasons.join('; ')}`, !verdict.ok && verdict.note].filter(Boolean).join('; ') || `decoded copy loads clean (${reqs.length} requests, ${verdict.note})` };
+      note: [bad.length && `decoded copy failed ${bad.length} request(s): ${result.bad.slice(0, 5).map((b) => b.url).join(', ')}`, stall.stalled && `loader stall: ${stall.reasons.join('; ')}`, !second.ok && second.reasons.join('; '), !verdict.ok && verdict.note].filter(Boolean).join('; ') || `decoded copy loads clean (${reqs.length} requests${second.reached ? `, second stage reached +${start.newRequests}` : ''}, ${verdict.note})` };
   } finally {
     if (browser) await browser.close().catch(() => {});
     server.close();
