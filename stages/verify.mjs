@@ -69,7 +69,7 @@ export async function verify(out, cfg) {
     const stall = detectLoaderStall({
       snapshots: [
         { t: 0, requests: Math.min(reqs.length, 1), draws: 0, canvases: s1.canvases },
-        { t: Date.now() - t0, requests: reqs.length, draws: s2.canvases ? 1 : 0, canvases: s2.canvases },
+        { t: Date.now() - t0, requests: reqs.length, draws: gotPaths.size, canvases: s2.canvases },
       ],
       consoleErrors: consoleMsgs, failedRequests: bad,
       webglExpected: !!(man.webgl2 && man.webgl2.ok) || (man.loaderStalls || []).length > 0,

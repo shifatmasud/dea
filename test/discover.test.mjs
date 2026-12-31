@@ -227,3 +227,16 @@ test('loader stall + SwiftShader WebGL2 guard', () => {
   assert.equal(classifyWebGL2({ available: true, renderer: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))' }).swiftshader, true);
   assert.equal(classifyWebGL2({ available: false }).ok, false);
 });
+
+test('loader setPath bases resolve bare textures (messenger atlas/uvchecker)', () => {
+  const bundle = [
+    'function setTexturesPath(){ktx2Loader.setTranscoderPath(`${client.absolutePath}/assets/libs/basis/`),',
+    'ktx2Loader.setPath(`${client.absolutePath}/assets/images/`),bitmapLoader.setPath(`${client.absolutePath}/assets/images/`)}',
+    'const DEFAULT_TEXTURE="uv/uvchecker-srgb.png"; textureLoader.load("atlas.png","srgb-nearest");',
+  ].join('');
+  const { bases } = extractAssetRefs(bundle);
+  assert.ok(bases.includes('/assets/images/'), JSON.stringify(bases));
+  assert.ok(bases.includes('/assets/libs/basis/'), JSON.stringify(bases));
+  const r = refs(bundle);
+  assert.ok(r.includes('atlas.png') && r.includes('uv/uvchecker-srgb.png'), JSON.stringify(r));
+});
