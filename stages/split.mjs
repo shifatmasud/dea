@@ -12,6 +12,7 @@ import * as prettier from 'prettier';
 import { log, write, writeJSON, readJSON } from '../lib/util.mjs';
 import { libOf } from '../lib/signatures.mjs';
 import { makeReadableEnhanced } from '../lib/webcrack-readable.mjs';
+import { shaderMeta } from '../lib/agent-readable.mjs';
 
 const GLSL = /(void\s+main\s*\(|gl_FragColor|gl_Position|gl_FragCoord|#include\s*<|precision\s+(highp|mediump|lowp)|\buniform\s+\w+\s+\w+|\bvarying\s+\w+|\bin\s+vec[234]\s|#version\s+300)/;
 const WGSL = /(@vertex|@fragment|@compute|@group\s*\(\d+\)|@binding\s*\(|@builtin\s*\(|@location\s*\(\d+\)|fn\s+\w+\s*\([^)]*\)\s*->|var<(uniform|storage|private|workgroup)|textureSample\(|vec4<f32>|vec[234]f\b)/;
@@ -311,12 +312,29 @@ export async function split(out) {
         for (const it of list) {
           const text = typeof it === 'string' ? it : it.code; if (!text || seen.has(text)) continue; seen.add(text);
           const i = seen.size;
-          const kind = ext === 'wgsl' ? 'wgsl' : (/gl_Position/.test(text) ? 'vert.glsl' : 'frag.glsl');
-          write(path.join(out, 'shaders', 'runtime', tag, `${String(i).padStart(3, '0')}${it.label ? '_' + safe(it.label) : ''}.${kind}`), text);
+          const meta = ext === 'wgsl' ? null : shaderMeta(text);
+          const kind = ext === 'wgsl' ? 'wgsl' : `${meta.kind}.glsl`;
+          const rel = path.join('runtime', tag, `${String(i).padStart(3, '0')}${it.label ? '_' + safe(it.label) : ''}.${kind}`);
+          write(path.join(out, 'shaders', rel), text);
+          // Runtime shaders (Unity class: only exist compiled live) get the
+          // same agent index rows as static ones: kind, uniforms, hash.
+          shIndex.push(`${rel}\truntime:${tag}\t0\t${text.length}\t${meta ? [...meta.uniforms, ...meta.attributes.map((a) => 'attr:' + a)].join(',') + `\thash:${meta.hash}` : ''}`);
           ext === 'wgsl' ? runtimeW++ : runtimeN++;
         }
       }
     }
+    // Program pairing captured live: which vertex+fragment link together,
+    // referenced by hash so agents can match INDEX.tsv rows.
+    const programs = [];
+    const seenProg = new Set();
+    for (const vp of fs.readdirSync(path.join(rdir, tag))) {
+      for (const prog of readJSON(path.join(rdir, tag, vp, 'shader_programs.json'), [])) {
+        const entry = prog.filter((s) => s.src).map((s) => ({ type: s.type, hash: shaderMeta(s.src).hash, uniforms: shaderMeta(s.src).uniforms }));
+        const key = entry.map((e) => e.hash).join('+');
+        if (entry.length && !seenProg.has(key)) { seenProg.add(key); programs.push(entry); }
+      }
+    }
+    if (programs.length) writeJSON(path.join(out, 'shaders', 'runtime', tag, 'programs.json'), { note: 'Vertex/fragment pairs as linked live; hash matches shaders/INDEX.tsv.', programs });
   }
   if (shIndex.length || runtimeN || runtimeW) write(path.join(out, 'shaders', 'INDEX.tsv'), 'file\tsource\tstart\tlength\tuniforms/bindings\n' + shIndex.join('\n'));
   // entry points: scripts the pages load directly

@@ -1,9 +1,11 @@
 // Optional modern-tech stages. Each reads the per-page tech.json files written by collect,
 // writes its own folder, and returns { skipped: true } when the site does not use that tech.
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { write, writeJSON, readJSON, urlToRel, log } from '../lib/util.mjs';
+import { chunkWat, unityMetadata } from '../lib/agent-readable.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -74,12 +76,34 @@ export async function wasm(out) {
     const mem = row.imports.find((i) => i.kind === 'memory') || row.exports.find((i) => i.kind === 'memory'); if (mem) row.memory = mem;
     const base = path.basename(new URL(u).pathname);
     row.glue = jsFiles.filter(([, j]) => { try { return fs.readFileSync(path.join(out, j.path), 'utf8').includes(base); } catch (e) { return false; } }).map(([ju]) => ju);
-    if (wabt && buf.length <= 4e6) {
-      try { const mod = wabt.readWasm(buf, { readDebugNames: true }); mod.applyNames?.(); const text = mod.toText({ foldExprs: false, inlineExport: false }); write(path.join(out, 'wasm', name + '.wat'), text); row.wat = `wasm/${name}.wat`; wat++; mod.destroy(); } catch (e) { row.watError = e.message.slice(0, 200); }
-    } else if (buf.length > 4e6) row.watError = 'binary over 4 MB: WAT skipped to keep the repo small; imports/exports listed';
+    // Agent-readable WAT at any size: chunked into <=240 KB parts with a
+    // function index (name -> part/line), so a 23 MB Unity binary is as
+    // readable as a small module instead of being skipped over 4 MB.
+    if (wabt) {
+      try {
+        const mod = wabt.readWasm(buf, { readDebugNames: true }); mod.applyNames?.();
+        const text = mod.toText({ foldExprs: false, inlineExport: false }); mod.destroy();
+        const { parts, index, totalBytes } = chunkWat(text);
+        if (parts.length === 1) { write(path.join(out, 'wasm', name + '.wat'), text); row.wat = `wasm/${name}.wat`; }
+        else {
+          // Gzipped parts: WAT text compresses ~10x, so a Unity-class
+          // binary stays repo-sized; INDEX.tsv stays plain for agents.
+          parts.forEach((p, i) => write(path.join(out, 'wasm', name, `part-${String(i + 1).padStart(4, '0')}.wat.gz`), zlib.gzipSync(p)));
+          write(path.join(out, 'wasm', name, 'INDEX.tsv'), 'function\tpart\tline\n' + index.map((f) => `${f.name}\t${f.part}\t${f.line}`).join('\n'));
+          row.wat = `wasm/${name}/INDEX.tsv`;
+        }
+        row.watParts = parts.length; row.watBytes = totalBytes; row.functions = index.length; wat++;
+      } catch (e) { row.watError = e.message.slice(0, 200); }
+    } else row.watError = 'wabt unavailable';
     rows.push(row);
   }
-  writeJSON(path.join(out, 'wasm', 'wasm.json'), { binaries: rows, runtimeInstances: runtimeMods });
+  // Unity metadata (product/company/version/build files) when present.
+  const allFiles = Object.values(man.files).map((f) => ({ path: f.path, bytes: f.bytes || 0 }));
+  let loaderText = '';
+  for (const [, f] of jsFiles) { try { const t = fs.readFileSync(path.join(out, f.path), 'utf8'); if (/createUnityInstance|UnityLoader/.test(t)) loaderText += t.slice(0, 200000); } catch (e) {} }
+  const unity = unityMetadata(allFiles, loaderText);
+  if (unity) writeJSON(path.join(out, 'wasm', 'unity.json'), unity);
+  writeJSON(path.join(out, 'wasm', 'wasm.json'), { binaries: rows, runtimeInstances: runtimeMods, unity });
   const partial = rows.some((r) => r.watError || r.error) || (!binaries.length && runtimeMods.length);
   return { status: partial ? 'partial' : 'done', binaries: rows.length, wat, runtimeInstances: runtimeMods.length, hints: [...new Set(rows.flatMap((r) => r.hints.filter((h) => !h.startsWith('producers'))))].join(', '), note: !binaries.length ? 'WebAssembly instantiated from bytes not saved as a file (inline/base64)' : '' };
 }

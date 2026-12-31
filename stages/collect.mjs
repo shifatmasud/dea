@@ -105,8 +105,16 @@ function instrument() {
         const D = window.__dea;
         D.contexts.push({ type, attrs: attrs || {}, w: this.width, h: this.height });
         const wrap = (n, f) => { if (!ctx[n]) return; const o = ctx[n].bind(ctx); ctx[n] = function () { try { f && f.apply(null, arguments); } catch (e) {} return o.apply(null, arguments); }; };
-        wrap('shaderSource', (s, src) => { if (D.shaders.length < 1500) D.shaders.push(src); });
-        wrap('linkProgram', () => D.programs++);
+        // Live shader capture with program pairing: Unity-class engines only
+        // reveal shaders as they compile them, so record type + which
+        // vertex/fragment pair links into each program.
+        D.shaderPrograms = D.shaderPrograms || [];
+        const shaderInfo = new WeakMap(); const programShaders = new WeakMap();
+        const oCreate = ctx.createShader?.bind(ctx);
+        if (oCreate) ctx.createShader = function (type) { const s = oCreate(type); try { shaderInfo.set(s, { type: type === ctx.VERTEX_SHADER ? 'vert' : 'frag', src: '' }); } catch (e) {} return s; };
+        wrap('shaderSource', (s, src) => { if (D.shaders.length < 1500) D.shaders.push(src); const info = shaderInfo.get(s); if (info) info.src = src; });
+        wrap('attachShader', (p, s) => { const list = programShaders.get(p) || []; list.push(s); programShaders.set(p, list); });
+        wrap('linkProgram', (p) => { D.programs++; if (D.shaderPrograms.length < 600) D.shaderPrograms.push((programShaders.get(p) || []).map((s) => shaderInfo.get(s) || { type: 'unknown', src: '' })); });
         ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced', 'drawRangeElements', 'multiDrawArraysWEBGL', 'multiDrawElementsWEBGL'].forEach((n) => wrap(n, () => D.draws++));
         wrap('createTexture', () => D.textures++);
         wrap('createFramebuffer', () => D.fbos++);
@@ -461,6 +469,7 @@ export async function collect(cfg, out, opts = {}) {
         write(path.join(dir, 'dom_outline.txt'), outline);
         const gl = await page.evaluate(() => { const D = __dea; return { contexts: D.contexts, programs: D.programs, shaderCount: D.shaders.length, draws: D.draws, frames: D.frames, dpfTail: D.dpf.slice(-60), textures: D.textures, fbos: D.fbos, ext: [...new Set(D.ext)], canvas2d: D.canvas2d }; }).catch(() => ({}));
         const shaders = await page.evaluate(() => __dea.shaders).catch(() => []);
+        const shaderPrograms = await page.evaluate(() => __dea.shaderPrograms || []).catch(() => []);
         const tech = await page.evaluate(async () => {
           const D = __dea; const gpuSnap = JSON.parse(JSON.stringify(D.gpu)); let gpuProbe = 'navigator.gpu missing';
           if (navigator.gpu) { try { const a = await navigator.gpu.requestAdapter(); gpuProbe = a ? 'adapter available' : 'no adapter'; } catch (e) { gpuProbe = 'error: ' + e.message; } }
@@ -497,6 +506,7 @@ export async function collect(cfg, out, opts = {}) {
         writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, vp, collectPlan: manifest.collectPlan ? { simple: manifest.collectPlan.simple, reasons: manifest.collectPlan.reasons } : null, elapsed: Date.now() - t0, gotoErr, loadWait, pageHeight, afterLoad, dom, gl, perf, responses: reqs, console: consoleMsgs, webgl2: manifest.webgl2, loaderStall: stall, snapshots });
         writeJSON(path.join(dir, 'styles.json'), styles);
         if (shaders.length) writeJSON(path.join(dir, 'compiled_shaders.json'), shaders);
+        if (shaderPrograms.length) writeJSON(path.join(dir, 'shader_programs.json'), shaderPrograms);
         if (tech.wgsl && tech.wgsl.length) writeJSON(path.join(dir, 'wgsl_runtime.json'), tech.wgsl);
         delete tech.wgsl;
         writeJSON(path.join(dir, 'tech.json'), tech);
