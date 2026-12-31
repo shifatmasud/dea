@@ -10,7 +10,7 @@ import path from 'node:path';
 import { execFileSync } from 'child_process';
 import puppeteer from 'puppeteer';
 import { readJSON, writeJSON, log } from '../lib/util.mjs';
-import { detectLoaderStall, classifyWebGL2, secondStageVerdict } from '../lib/discover.mjs';
+import { detectLoaderStall, classifyWebGL2, secondStageVerdict, gameStartInteractions, filterAbortedServed } from '../lib/discover.mjs';
 import { interactStartScreen } from '../lib/start.mjs';
 import { waitForQuiet } from '../lib/quiet.mjs';
 import { entryPathOf } from '../lib/collect-entry.mjs';
@@ -140,7 +140,9 @@ export async function verify(out, cfg) {
     const s2 = await snap();
     const webgl2 = await page.evaluate(() => { try { const c = document.createElement('canvas'); const g = c.getContext('webgl2'); if (!g) return { available: false }; const d = g.getExtension('WEBGL_debug_renderer_info'); return { available: true, renderer: d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER) }; } catch (e) { return { available: false }; } }).catch(() => ({ available: false }));
     const verdict = classifyWebGL2(webgl2);
-    const bad = reqs.filter((r) => r.status >= 400 || r.error);
+    // Route navigation aborts in-flight lazy requests; recheck aborted
+    // URLs against the local copy before calling them failures (#38).
+    const bad = await filterAbortedServed(reqs.filter((r) => r.status >= 400 || r.error));
     const ogPaths = new Set((man.runtimeRequests || []).filter((r) => r.status >= 200 && r.status < 300).map((r) => { try { const x = new URL(r.url); return x.origin === new URL(cfg.url).origin ? x.pathname : ''; } catch (e) { return ''; } })); // third-party paths replay under /_ext; externalRequests proves no live call
     const gotPaths = new Set(reqs.filter((r) => r.status >= 200 && r.status < 300).map((r) => new URL(r.url).pathname));
     const ogNotReached = [...ogPaths].filter((p) => p && p !== new URL(cfg.url).pathname && !gotPaths.has(p));
@@ -153,12 +155,14 @@ export async function verify(out, cfg) {
       webglExpected: !!(man.webgl2 && man.webgl2.ok) || (man.loaderStalls || []).length > 0,
       bodyTextLength: s2.bodyTextLength,
     });
-    const ogNewRequests = Math.max(0, ...(man.startInteractions || []).map((x) => x.newRequests || 0));
+    // Website EXPLORE presses (#38) are not game starts for the verdict.
+    const ogStarts = gameStartInteractions(man.startInteractions || []);
+    const ogNewRequests = Math.max(0, ...ogStarts.map((x) => x.newRequests || 0));
     const second = secondStageVerdict({ ogNewRequests, newRequests: start.newRequests || 0,
-      ogAttempted: (man.startInteractions || []).some((x) => x.attempted),
-      ogReached: (man.startInteractions || []).some((x) => x.attempted && x.reached),
+      ogAttempted: ogStarts.some((x) => x.attempted),
+      ogReached: ogStarts.some((x) => x.attempted && x.reached),
       attempted: !!start.attempted, reached: !!start.reached, probeError: start.error || '',
-      ogAutoStart: (man.startInteractions || []).some((x) => x.autoStart?.confirmed),
+      ogAutoStart: ogStarts.some((x) => x.autoStart?.confirmed),
       autoStart: !!start.autoStart?.candidate,
       assetsCaptured: man.assetClosure?.captured,
       ogNotReached: ogNotReached.length,

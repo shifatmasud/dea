@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { isStartControl } from '../lib/discover.mjs';
+import { isStartControl, gameStartInteractions, filterAbortedServed } from '../lib/discover.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -66,4 +66,31 @@ test('build aliases CDN-host files at root path and rewrites bare CDN host', () 
     assert.ok(js.includes('CDN="/_ext/cdn.test"'), js);
     assert.ok(!js.includes('https://cdn.test'), js);
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
+});
+
+test('website EXPLORE press is not a game start for the verdict', () => {
+  // lusion #38: OG collect pressed EXPLORE on a text/link-rich website and
+  // loaded 8 lazy requests; verify correctly skipped probing the website,
+  // then the verdict faked "gameplay never begins". Messenger Begin stays.
+  const lusion = { attempted: true, gate: 'dom-start-control', newRequests: 8, reached: true,
+    signals: { textLength: 2782, visibleLinks: 5, visibleControls: 7, scrollRatio: 1, canvasCoverage: 1 } };
+  const messenger = { attempted: true, gate: 'dom-start-control', newRequests: 201, reached: true,
+    signals: { textLength: 40, visibleLinks: 0, visibleControls: 1, scrollRatio: 1, canvasCoverage: 1 } };
+  assert.deepEqual(gameStartInteractions([lusion]), []);
+  assert.deepEqual(gameStartInteractions([messenger, lusion]), [messenger]);
+  assert.deepEqual(gameStartInteractions(undefined), []);
+});
+
+test('ERR_ABORTED verify requests rechecked against the local copy', async () => {
+  // Route navigation aborts in-flight lazy requests (logos, reel mp4,
+  // hoisted.js on #38) even though the files are in dist. A served abort
+  // is not a failure; a real 404 or unserved abort stays loud.
+  const bad = [
+    { status: 0, url: 'http://x/assets/logo.svg', error: 'net::ERR_ABORTED' },
+    { status: 0, url: 'http://x/assets/gone.webp', error: 'net::ERR_ABORTED' },
+    { status: 404, url: 'http://x/assets/missing.webp', error: '' },
+  ];
+  const fetchFn = async (u) => ({ ok: u.endsWith('logo.svg'), body: { cancel: async () => {} } });
+  const kept = await filterAbortedServed(bad, fetchFn);
+  assert.deepEqual(kept.map((b) => b.url), ['http://x/assets/gone.webp', 'http://x/assets/missing.webp']);
 });
