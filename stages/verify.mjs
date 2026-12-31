@@ -62,11 +62,25 @@ export async function verify(out, cfg) {
     // Minimal WebGL signal so start-screen probing knows this is a game-like
     // page even when the canvas is offscreen (no DOM canvas, messenger class).
     await page.evaluateOnNewDocument(() => {
-      window.__dea = { contexts: [], draws: 0, offscreen: 0 };
+      window.__dea = { contexts: [], draws: 0, frames: 0, offscreen: 0 };
+      const raf = window.requestAnimationFrame;
+      window.requestAnimationFrame = function (cb) {
+        return raf.call(window, function (t) { window.__dea.frames++; cb(t); });
+      };
       const og = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function (type, attrs) {
         const ctx = og.call(this, type, attrs);
-        try { if (ctx && /webgl|webgpu/.test(type)) window.__dea.contexts.push({ type }); } catch (e) {}
+        try {
+          if (ctx && /webgl|webgpu/.test(type)) window.__dea.contexts.push({ type });
+          if (ctx && /webgl|experimental/.test(type) && !ctx.__dea) {
+            ctx.__dea = 1;
+            for (const n of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced', 'drawRangeElements']) {
+              if (!ctx[n]) continue;
+              const o = ctx[n].bind(ctx);
+              ctx[n] = function () { window.__dea.draws++; return o.apply(null, arguments); };
+            }
+          }
+        } catch (e) {}
         return ctx;
       };
       const ot = HTMLCanvasElement.prototype.transferControlToOffscreen;
@@ -138,15 +152,26 @@ export async function verify(out, cfg) {
       ogAttempted: (man.startInteractions || []).some((x) => x.attempted),
       ogReached: (man.startInteractions || []).some((x) => x.attempted && x.reached),
       attempted: !!start.attempted, reached: !!start.reached, probeError: start.error || '',
+      ogAutoStart: (man.startInteractions || []).some((x) => x.autoStart?.confirmed),
+      autoStart: !!start.autoStart?.candidate,
+      assetsCaptured: man.assetClosure?.captured,
+      ogNotReached: ogNotReached.length,
       badAfter: bad.length - badBeforeStart,
       exceptionsAfter: consoleMsgs.filter((m) => m.startsWith('pageerror')).length - excBeforeStart });
-    const result = { entry: entryPath, requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), canvases: s2.canvases, start, secondStage: second, routes };
+    // 1:1 parity: decoded copy must not call live external endpoints whose
+    // responses were captured (replay map serves them locally). Analytics /
+    // bot-check hosts are dropped by build and excluded here.
+    const SKIP_EXT = /(google-analytics|googletagmanager|doubleclick|facebook\.net|hotjar|segment\.(io|com)|cloudflareinsights|clarity\.ms|sentry|intercom|hs-scripts|hubspot|plausible|posthog|mixpanel|amplitude|recaptcha|challenges\.cloudflare|hcaptcha|turnstile)/i;
+    const externalRequests = [...new Set(reqs.map((r) => { try { return new URL(r.url); } catch (e) { return null; } })
+      .filter((x) => x && /^https?:$/.test(x.protocol) && x.origin !== base && !SKIP_EXT.test(x.hostname))
+      .map((x) => x.origin + x.pathname))];
+    const result = { entry: entryPath, requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), externalRequests, canvases: s2.canvases, start, secondStage: second, routes };
     man.verify = result;
     writeJSON(path.join(out, 'source', 'manifest.json'), man);
-    const loud = bad.length + (stall.stalled ? 1 : 0) + (second.ok ? 0 : 1);
-    log(`verify: ${reqs.length} requests, ${bad.length} bad, stall=${stall.stalled}, start presses=${(start.clicked || []).length} second-stage=${start.newRequests || 0} reached=${second.reached}, webgl2=${verdict.note}`);
-    return { status: loud ? 'partial' : 'done', requests: reqs.length, bad: bad.length, ogNotReached: ogNotReached.length,
-      note: [bad.length && `decoded copy failed ${bad.length} request(s): ${result.bad.slice(0, 5).map((b) => b.url).join(', ')}`, stall.stalled && `loader stall: ${stall.reasons.join('; ')}`, !second.ok && second.reasons.join('; '), !verdict.ok && verdict.note].filter(Boolean).join('; ') || `decoded copy loads clean (${reqs.length} requests${second.reached ? `, second stage reached +${start.newRequests}` : ''}, ${verdict.note})` };
+    const loud = bad.length + (stall.stalled ? 1 : 0) + (second.ok ? 0 : 1) + (externalRequests.length ? 1 : 0);
+    log(`verify: ${reqs.length} requests, ${bad.length} bad, stall=${stall.stalled}, start presses=${(start.clicked || []).length} second-stage=${start.newRequests || 0} reached=${second.reached}, external=${externalRequests.length}, webgl2=${verdict.note}`);
+    return { status: loud ? 'partial' : 'done', requests: reqs.length, bad: bad.length, ogNotReached: ogNotReached.length, externalRequests: externalRequests.length,
+      note: [bad.length && `decoded copy failed ${bad.length} request(s): ${result.bad.slice(0, 5).map((b) => b.url).join(', ')}`, stall.stalled && `loader stall: ${stall.reasons.join('; ')}`, !second.ok && second.reasons.join('; '), externalRequests.length && `decoded copy still calls live external endpoint(s): ${externalRequests.slice(0, 5).join(', ')}`, !verdict.ok && verdict.note].filter(Boolean).join('; ') || `decoded copy loads clean (${reqs.length} requests${second.autoStart ? ', auto-start proven' : second.reached ? `, second stage reached +${start.newRequests}` : ''}, ${verdict.note})` };
   } finally {
     if (browser) await browser.close().catch(() => {});
     server.close();

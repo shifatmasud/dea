@@ -312,7 +312,8 @@ export async function collect(cfg, out, opts = {}) {
         page.on('response', (r) => {
           const req = r.request(); const u = r.url(); const h = r.headers(); const type = req.resourceType();
           const ct = h['content-type'] || '';
-          reqs.push({ t: Date.now() - t0, status: r.status(), type, method: req.method(), len: +(h['content-length'] || 0), ct: ct.slice(0, 50), url: u.slice(0, 500), ...(rawHtmlUrls.has(u) ? { raw: true } : {}) });
+          const chain = req.redirectChain().map((x) => x.url().slice(0, 500));
+          reqs.push({ t: Date.now() - t0, status: r.status(), type, method: req.method(), len: +(h['content-length'] || 0), ct: ct.slice(0, 50), url: u.slice(0, 500), ...(chain.length ? { chain } : {}), ...(rawHtmlUrls.has(u) ? { raw: true } : {}) });
           if (req.method() === 'GET' && r.status() === 206 && /^https?:/.test(u)) { manifest.later ||= []; if (!manifest.later.includes(u)) manifest.later.push(u); return; } // range piece: the assets stage fetches it whole
           if (req.method() !== 'GET' || !/^https?:/.test(u) || r.status() < 200 || r.status() >= 300) return;
           if (type === 'document' && req.frame() === page.mainFrame() && !docStatus) { docStatus = r.status(); docHeaders = h; }
@@ -446,7 +447,7 @@ export async function collect(cfg, out, opts = {}) {
             budgetMs: cfg.startBudgetMs ?? 120000, quietMs: cfg.startQuietMs ?? 6000, probeWaitMs: cfg.startProbeWaitMs ?? 3000, secondStageMs: cfg.secondStageMs ?? 90000, log });
           if (rec.attempted) {
             (manifest.startInteractions ||= []).push({ url: pageUrl, ...rec });
-            log(`start-screen ${pageUrl}: ${rec.clicked.length} press(es), ${rec.newRequests} second-stage request(s), reached=${rec.reached}`);
+            log(`start-screen ${pageUrl}: ${rec.clicked.length} press(es), ${rec.newRequests} second-stage request(s), reached=${rec.reached}${rec.autoStart?.candidate ? ', auto-start candidate (asset closure decides)' : ''}`);
             await page.screenshot({ path: path.join(dir, '99_after_start.png') }).catch(() => {});
           }
         }

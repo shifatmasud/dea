@@ -60,12 +60,44 @@ for (const h of new Set([origin.hostname, bareHost, 'www.' + bareHost])) { add(`
 pairs.sort((a, b) => b[0].length - a[0].length);
 const rewrite = (s) => { for (const [a, b] of pairs) if (s.includes(a)) s = s.split(a).join(b); return s; };
 
-const cleanHtml = (html) => rewrite(html)
+// Fetch/XHR replay map: captured third-party responses serve locally even
+// when the URL is baked into WASM/binary and text rewrite cannot see it
+// (Townscaper language source). Keys: exact captured URL and redirect-chain
+// start URL (script.google.com/exec -> captured googleusercontent echo).
+const replayMap = {};
+for (const u of Object.keys(man.files)) {
+  const x = new URL(u); if (isOwn(x) || SKIP.test(u)) continue;
+  replayMap[u] = '/' + distPath(u).split('/').map(encodeURIComponent).join('/');
+}
+for (const r of man.runtimeRequests || []) {
+  if (!r.chain?.length || !man.files[r.url]) continue;
+  const x = new URL(r.url); if (isOwn(x) || SKIP.test(r.url)) continue;
+  replayMap[r.chain[0]] = '/' + distPath(r.url).split('/').map(encodeURIComponent).join('/');
+}
+const replayScript = Object.keys(replayMap).length
+  ? '<script>(function(){var M=' + JSON.stringify(replayMap) + ';'
+    + 'function map(u){try{var s=String(u);if(M[s])return M[s];var x=new URL(s,location.href);'
+    + 'for(var k in M){var y=new URL(k);if(x.origin===y.origin&&x.pathname===y.pathname&&x.search===y.search)return M[k];}}catch(e){}return u;}'
+    + 'var F=window.fetch;if(F)window.fetch=function(i,o){try{'
+    + 'if(typeof i==="string"||i instanceof URL)return F.call(this,map(i),o);'
+    + 'if(i&&i.url&&map(i.url)!==i.url)return F.call(this,new Request(map(i.url),i),o);}catch(e){}return F.apply(this,arguments);};'
+    + 'var X=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){'
+    + 'try{arguments[1]=map(u);}catch(e){}return X.apply(this,arguments);};})();</script>'
+  : '';
+
+const cleanHtml = (html) => {
+  let s = rewrite(html)
   .replace(/<script\b[^>]*\bsrc=["'][^"']*(googletagmanager|google-analytics|cloudflareinsights|challenges\.cloudflare|challenge-platform|hotjar|clarity\.ms|plausible|posthog)[^"']*["'][^>]*>\s*<\/script>/gi, '')
   .replace(/<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?(gtag\(|dataLayer\.push|__cfBeacon|_hjSettings)(?:(?!<\/script>)[\s\S])*<\/script>/gi, '')
   .replace(/\s(integrity|nonce)=("[^"]*"|'[^']*')/gi, '')
   .replace(/<meta[^>]+http-equiv=["']content-security-policy["'][^>]*>/gi, '')
-  .replace(/<head([^>]*)>/i, '<head$1>\n<meta name="robots" content="noindex, nofollow">');
+  .replace(/<head([^>]*)>/i, '<head$1>\n<meta name="robots" content="noindex, nofollow">' + replayScript);
+  if (replayScript && !s.includes('XMLHttpRequest.prototype.open')) {
+    // No <head>: replay patch must still run before app scripts.
+    s = /<body([^>]*)>/i.test(s) ? s.replace(/<body([^>]*)>/i, '<body$1>' + replayScript) : replayScript + s;
+  }
+  return s;
+};
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });

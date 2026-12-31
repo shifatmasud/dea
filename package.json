@@ -19,7 +19,7 @@
     "wabt": "^1.0.39"
   },
   "scripts": {
-    "test": "node --test test/discover.test.mjs test/webgpu.test.mjs test/assets.test.mjs test/fixtures.test.mjs test/readable.test.mjs test/webcrack.test.mjs test/wakaru.test.mjs test/fastpath.test.mjs test/deeplink.test.mjs"
+    "test": "node --test test/discover.test.mjs test/webgpu.test.mjs test/assets.test.mjs test/fixtures.test.mjs test/readable.test.mjs test/webcrack.test.mjs test/wakaru.test.mjs test/fastpath.test.mjs test/deeplink.test.mjs test/autostart.test.mjs test/parity.test.mjs"
   },
   "optionalDependencies": {
     "@wakaru/cli": "1.20.0",

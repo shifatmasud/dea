@@ -157,6 +157,23 @@ export async function assets(out, cfg, { har } = {}) {
   man.runtimeDiff = diff;
   delete man.later;
   man.assetsMissed = missedList;
+  // Asset closure: the auto-start verdict's hard gate. Captured only when
+  // every runtime request is in hand and no bundle asset template is left
+  // unresolved (Messenger stage-2 .drc templates). Scan-guess 404s do not
+  // block: they are DEA guesses, not runtime truth.
+  const unresolvedTemplates = missedList.filter((m) => m.reason === 'unresolved-template').length;
+  man.assetClosure = { captured: diff.missing.length === 0 && diff.failed.length === 0
+      && unresolvedTemplates === 0 && variantMissed === 0 && capturedInvalid === 0,
+    runtimeMissing: diff.missing.length, runtimeFailed: diff.failed.length,
+    unresolvedTemplates, variantMissed, capturedInvalid };
+  for (const x of man.startInteractions || []) {
+    if (x.autoStart?.candidate) {
+      x.autoStart.confirmed = man.assetClosure.captured;
+      x.autoStart.closure = man.assetClosure;
+      if (x.autoStart.confirmed) log('assets: auto-start confirmed by asset closure (all runtime assets captured, no unresolved templates)');
+      else log(`assets: auto-start NOT confirmed — closure failed ${JSON.stringify(man.assetClosure)}`);
+    }
+  }
   writeJSON(mp, man);
   log(`assets: ${want.size} candidates, ${got} saved, ${missing} not found, ${tooBig} too big, ${invalid} invalid bytes, runtime missing ${diff.missing.length}, runtime failed ${diff.failed.length}`);
   const loud = variantMissed + capturedInvalid + diff.missing.length + diff.failed.length;
