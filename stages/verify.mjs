@@ -13,6 +13,7 @@ import { readJSON, writeJSON, log } from '../lib/util.mjs';
 import { detectLoaderStall, classifyWebGL2, secondStageVerdict } from '../lib/discover.mjs';
 import { interactStartScreen } from '../lib/start.mjs';
 import { waitForQuiet } from '../lib/quiet.mjs';
+import { entryPathOf } from '../lib/collect-entry.mjs';
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.ktx2': 'image/ktx2', '.ogg': 'audio/ogg', '.mp3': 'audio/mpeg', '.woff2': 'font/woff2', '.woff': 'font/woff' };
 
@@ -78,7 +79,10 @@ export async function verify(out, cfg) {
     // plain pages wait quiet+2s, minimum 5s. Explicit cfg.verifyMs wins.
     const rootT0 = Date.now();
     const rootCapMs = cfg.verifyLoadCapMs ?? 8000;
-    await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: rootCapMs }).catch(() => {});
+    // Entry is the exact given URL path+query+hash (deep link, issue #24),
+    // not '/' — a subpath game lives at /Townscaper/#seed in the copy too.
+    const entryPath = entryPathOf(cfg.url);
+    await page.goto(base + entryPath, { waitUntil: 'domcontentloaded', timeout: rootCapMs }).catch(() => {});
     const snap = async () => page.evaluate(() => ({ canvases: document.querySelectorAll('canvas').length, bodyTextLength: (document.body?.innerText || '').length })).catch(() => ({ canvases: 0, bodyTextLength: 0 }));
     const s1 = await snap();
     const gameLike = (man.startInteractions || []).some((x) => x.attempted) || (man.loaderStalls || []).length > 0;
@@ -101,9 +105,9 @@ export async function verify(out, cfg) {
     // Visit every crawled route in the decoded copy (multi-page, SPA history
     // and hash routes): root-only verify called broken routes "done".
     const routes = [];
-    const routePaths = [...new Set(Object.keys(man.pages || {}).map((u) => { try { const x = new URL(u); return x.pathname + (/^#\//.test(x.hash) ? x.hash : ''); } catch (e) { return ''; } }).filter(Boolean))].slice(0, 12);
+    const routePaths = [...new Set(Object.keys(man.pages || {}).map((u) => { try { const x = new URL(u); return x.pathname + x.search + x.hash; } catch (e) { return ''; } }).filter(Boolean))].slice(0, 12);
     for (const rp of routePaths) {
-      if (rp === '/') { routes.push({ path: rp, status: 200 }); continue; }
+      if (rp === entryPath) { routes.push({ path: rp, status: 200 }); continue; }
       const bad0 = reqs.filter((r) => r.status >= 400 || r.error).length;
       const routeT0 = Date.now();
       const routeCapMs = cfg.verifyRouteCapMs ?? 5000;
@@ -119,7 +123,7 @@ export async function verify(out, cfg) {
     const bad = reqs.filter((r) => r.status >= 400 || r.error);
     const ogPaths = new Set((man.runtimeRequests || []).filter((r) => r.status >= 200 && r.status < 300).map((r) => { try { return new URL(r.url).pathname; } catch (e) { return ''; } }));
     const gotPaths = new Set(reqs.filter((r) => r.status >= 200 && r.status < 300).map((r) => new URL(r.url).pathname));
-    const ogNotReached = [...ogPaths].filter((p) => p && p !== '/' && !gotPaths.has(p));
+    const ogNotReached = [...ogPaths].filter((p) => p && p !== new URL(cfg.url).pathname && !gotPaths.has(p));
     const stall = detectLoaderStall({
       snapshots: [
         { t: 0, requests: Math.min(reqs.length, 1), draws: 0, canvases: s1.canvases },
@@ -136,7 +140,7 @@ export async function verify(out, cfg) {
       attempted: !!start.attempted, reached: !!start.reached, probeError: start.error || '',
       badAfter: bad.length - badBeforeStart,
       exceptionsAfter: consoleMsgs.filter((m) => m.startsWith('pageerror')).length - excBeforeStart });
-    const result = { requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), canvases: s2.canvases, start, secondStage: second, routes };
+    const result = { entry: entryPath, requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), canvases: s2.canvases, start, secondStage: second, routes };
     man.verify = result;
     writeJSON(path.join(out, 'source', 'manifest.json'), man);
     const loud = bad.length + (stall.stalled ? 1 : 0) + (second.ok ? 0 : 1);

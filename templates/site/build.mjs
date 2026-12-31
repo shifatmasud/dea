@@ -107,6 +107,24 @@ for (const [u, p] of Object.entries(man.pages)) {
   written.delete(rel);
   put(rel, Buffer.from(cleanHtml(fs.readFileSync(src, 'utf8'))), u);
 }
+// Deep-link entry (issue #24): no root page collected, entry lives at a
+// subpath. Root index redirects to the entry path, preserving an incoming
+// hash seed, so relative assets (Unity Build/...) resolve under the entry.
+if (!written.has('index.html') && man.url) {
+  try {
+    const x = new URL(man.url);
+    let rel = safe(decodeURIComponent(x.pathname));
+    rel = rel ? (/\.html?$/i.test(rel) ? rel : rel + '/index.html') : 'index.html';
+    if (x.pathname !== '/' && written.has(rel)) {
+      const target = x.pathname + x.search;
+      const html = '<!doctype html><meta charset=utf-8><meta name=robots content="noindex, nofollow">'
+        + '<meta http-equiv=refresh content="0;url=' + target + x.hash + '"><title>Redirecting</title>'
+        + '<script>location.replace(' + JSON.stringify(target) + '+(location.hash||' + JSON.stringify(x.hash) + '))</script>'
+        + '<a href="' + target + x.hash + '">Open</a>';
+      put('index.html', Buffer.from(html), 'entry-redirect');
+    }
+  } catch (e) {}
+}
 if (!written.has('404.html') && written.has('index.html')) fs.copyFileSync(path.join(OUT, 'index.html'), path.join(OUT, '404.html'));
 fs.writeFileSync(path.join(OUT, 'robots.txt'), 'User-agent: *\nDisallow: /\n');
 console.log(`dist/: ${Object.keys(man.pages).length} page(s), ${nFiles} files, ${(nBytes / 1e6).toFixed(1)} MB, ${nRewritten} files rewritten to local paths, ${fullHosts.length} third-party host(s) mirrored under /_ext${nSkipped ? `, ${nSkipped} skipped` : ''}.`);

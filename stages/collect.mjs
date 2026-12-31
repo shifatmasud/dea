@@ -13,6 +13,7 @@ import { parseRobots, robotsAllows, normalizePageUrl, isSafeClick, detectLoaderS
 import { interactStartScreen } from '../lib/start.mjs';
 import { waitForQuiet } from '../lib/quiet.mjs';
 import { classifySimpleSite, planForView, SIMPLE_ROUTE_CAP } from '../lib/collect-plan.mjs';
+import { collectQueue, isChallengeAsset } from '../lib/collect-entry.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
@@ -243,7 +244,8 @@ export async function collect(cfg, out, opts = {}) {
       // WebGPU on a GPU-less runner: try Dawn's SwiftShader (Vulkan) adapter. If none appears, WGSL is still extracted statically.
       '--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-webgpu-adapter=swiftshader', '--use-vulkan=swiftshader', '--disable-vulkan-surface'],
   });
-  const queue = [...new Set([...cfg.pages.map((p) => new URL(p, cfg.url).href), ...((prev && prev.pendingNext) || [])])].map((url) => ({ url, depth: 0 }));
+  // Exact given URL first (path+query+hash); explicit pages override (issue #24).
+  const queue = collectQueue(cfg, (prev && prev.pendingNext) || []).map((url) => ({ url, depth: 0 }));
   const queued = new Set(queue.map((q) => q.url));
   const seen = new Set(opts.har ? [] : Object.keys(manifest.pages));
   let discovered = 0;
@@ -278,6 +280,7 @@ export async function collect(cfg, out, opts = {}) {
         try {
         if (opts.har) { await page.setRequestInterception(true); page.on('request', replayHandler(opts.har)); }
         const reqs = [], consoleMsgs = [], pending = [], rawHtmlUrls = new Set();
+        const filesBeforeView = new Set(Object.keys(manifest.files));
         const t0 = Date.now();
         let docStatus = 0, docHeaders = {};
         page.on('console', (m) => consoleMsgs.length < 400 && consoleMsgs.push(m.type() + ': ' + m.text().slice(0, 300)));
@@ -314,7 +317,7 @@ export async function collect(cfg, out, opts = {}) {
           if (req.method() !== 'GET' || !/^https?:/.test(u) || r.status() < 200 || r.status() >= 300) return;
           if (type === 'document' && req.frame() === page.mainFrame() && !docStatus) { docStatus = r.status(); docHeaders = h; }
           if (manifest.files[u] || rawHtmlUrls.has(u)) return; // raw-HTML re-fetch is the page, not a shipped file (it collided with <route>/index.html in build)
-          if (SKIP_HOSTS.test(new URL(u).hostname)) { if (!manifest.thirdParty.includes(u)) manifest.thirdParty.push(u); return; }
+          if (SKIP_HOSTS.test(new URL(u).hostname) || isChallengeAsset(u, origin)) { if (!manifest.thirdParty.includes(u)) manifest.thirdParty.push(u); return; }
           const code = (KEEP_TYPES.has(type) && KEEP_CT.test(ct)) || type === 'script' || type === 'stylesheet' || /\.(m?js|css|wasm|map|glsl|frag|vert|wgsl)(\?|$)/i.test(u);
           // Same-origin iframe documents are part of the app: without saving
           // them the decoded copy 404s the frame (fixture-proved).
@@ -343,14 +346,20 @@ export async function collect(cfg, out, opts = {}) {
         const loadT0 = Date.now();
         const loadCapMs = cfg.loadCapMs ?? 12000;
         await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: loadCapMs }).catch((e) => (gotoErr = e.message));
-        const loadWait = await waitForQuiet({ count: () => reqs.length, quietMs: cfg.quietMs ?? 1500,
-          capMs: Math.max(0, loadCapMs - (Date.now() - loadT0)), minMs: Math.min(siteClass ? plan.settleMs : Math.min(cfg.settleMs ?? 0, 2500), loadCapMs) });
         const dir = path.join(out, 'runtime', tag, vpName);
         mkdir(dir);
-        const wall = await page.evaluate((sel, reSrc) => { const re = new RegExp(reSrc, 'i'); const t = document.title + ' ' + (document.body?.innerText || '').slice(0, 600); return !!document.querySelector(sel) || (re.test(t) && (document.body?.innerText || '').length < 3000) ? (document.title || 'challenge') : ''; }, CHALLENGE_DOM, CHALLENGE.source).catch(() => '');
+        const checkWall = () => page.evaluate((sel, reSrc) => { const re = new RegExp(reSrc, 'i'); const t = document.title + ' ' + (document.body?.innerText || '').slice(0, 600); return !!document.querySelector(sel) || (re.test(t) && (document.body?.innerText || '').length < 3000) ? (document.title || 'challenge') : ''; }, CHALLENGE_DOM, CHALLENGE.source).catch(() => '');
+        // Challenge wall: detect early and bail the view — never hover, scroll,
+        // safe-click or start-probe a bot check, never publish its scripts.
+        await new Promise((r) => setTimeout(r, 600));
+        let wall = await checkWall();
+        let loadWait = { waitedMs: Date.now() - loadT0, quiet: false };
+        if (!wall) {
+          loadWait = await waitForQuiet({ count: () => reqs.length, quietMs: cfg.quietMs ?? 1500,
+            capMs: Math.max(0, loadCapMs - (Date.now() - loadT0)), minMs: Math.min(siteClass ? plan.settleMs : Math.min(cfg.settleMs ?? 0, 2500), loadCapMs) });
+          wall = await checkWall();
+        }
         if (wall) { log(`blocked by site protection: ${pageUrl} (${wall})`); manifest.blocked.push({ url: pageUrl, viewport: vpName, title: wall }); }
-        const banner = await dismissBanners(page);
-        if (banner) { (manifest.banners ||= []).push({ url: pageUrl, pressed: banner }); await new Promise((r) => setTimeout(r, 600)); }
         if (!siteClass && isRoot && vpName === vpEntries[0][0]) {
           const signals = await page.evaluate((blocked) => {
             const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -383,6 +392,23 @@ export async function collect(cfg, out, opts = {}) {
           }
         }
         if (manifest.collectPlan) manifest.collectPlan.views++;
+        if (wall) {
+          await Promise.allSettled(pending);
+          // Purge everything this walled view captured: wall furniture is not
+          // the app and must not be published as shipped files.
+          for (const u of Object.keys(manifest.files)) {
+            if (filesBeforeView.has(u)) continue;
+            const rel = manifest.files[u].path;
+            delete manifest.files[u];
+            if (!Object.values(manifest.files).some((f) => f.path === rel)) fs.rmSync(path.join(out, rel), { force: true });
+          }
+          for (const r of reqs) manifest.runtimeRequests.push({ ...r, page: pageUrl, viewport: vpName });
+          writeJSON(path.join(dir, 'report.json'), { url: pageUrl, viewport: vpName, blocked: wall, elapsed: Date.now() - t0, gotoErr, loadWait, responses: reqs, console: consoleMsgs });
+          log(`challenge wall: bailing view ${pageUrl} @ ${vpName} (no probe, nothing published from it)`);
+          continue;
+        }
+        const banner = await dismissBanners(page);
+        if (banner) { (manifest.banners ||= []).push({ url: pageUrl, pressed: banner }); await new Promise((r) => setTimeout(r, 600)); }
         await hoverAround(page, plan.hover1, plan.hoverDelayMs);
         // Raw HTML as served (re-fetch is a plain GET of the same public URL).
         if (vpName === Object.keys(cfg.viewports)[0] && !opts.har) {

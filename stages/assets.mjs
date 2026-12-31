@@ -93,7 +93,7 @@ export async function assets(out, cfg, { har } = {}) {
     if (variantUrls.size > before) log(`assets: ${variantUrls.size} data-driven variants enumerated (${sets.length} manifest sets)`);
   };
   expandVariants();
-  const maxN = cfg.maxScanAssets ?? 2500, cap = (cfg.maxAssetMB || 25) * 1e6;
+  const maxN = cfg.maxScanAssets ?? 2500, cap = (cfg.maxAssetMB || 90) * 1e6;
   // Priority: runtime-required and variant URLs before scan guesses. Loader
   // setPath bases multiply bare-ref guesses (atlas.png x 6 dirs); slicing
   // want in insertion order let guesses fill the 800 cap and starve the
