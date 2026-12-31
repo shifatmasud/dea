@@ -101,6 +101,8 @@ export async function wasm(out) {
   const allFiles = Object.values(man.files).map((f) => ({ path: f.path, bytes: f.bytes || 0 }));
   let loaderText = '';
   for (const [, f] of jsFiles) { try { const t = fs.readFileSync(path.join(out, f.path), 'utf8'); if (/createUnityInstance|UnityLoader/.test(t)) loaderText += t.slice(0, 200000); } catch (e) {} }
+  // Unity config (companyName/productName) usually lives in index.html.
+  for (const p of Object.values(man.pages || {})) { try { loaderText += fs.readFileSync(path.join(out, p.path), 'utf8').slice(0, 200000); } catch (e) {} }
   const unity = unityMetadata(allFiles, loaderText);
   if (unity) writeJSON(path.join(out, 'wasm', 'unity.json'), unity);
   writeJSON(path.join(out, 'wasm', 'wasm.json'), { binaries: rows, runtimeInstances: runtimeMods, unity });
