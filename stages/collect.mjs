@@ -15,6 +15,7 @@ import { waitForQuiet } from '../lib/quiet.mjs';
 import { classifySimpleSite, planForView, SIMPLE_ROUTE_CAP } from '../lib/collect-plan.mjs';
 import { collectQueue, isChallengeAsset } from '../lib/collect-entry.mjs';
 import { navDecision } from '../lib/nav.mjs';
+import { fetchRawHtml } from '../lib/raw-html.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
@@ -458,9 +459,12 @@ export async function collect(cfg, out, opts = {}) {
         if (vpName === Object.keys(cfg.viewports)[0] && !opts.har) {
           try {
             rawHtmlUrls.add(pageUrl);
-            // Bounded: an unbounded fetch here hung ~133s per view on a
-            // dead origin (issue #33).
-            const raw = await page.evaluate(async (u) => (await fetch(u, { credentials: 'omit', signal: AbortSignal.timeout(15000) })).text(), pageUrl);
+            // Node-side fetch, generous bound: huge single-file documents
+            // (issue #41, 82MB UTF-16) killed the old 15s in-page fetch and
+            // the page was discarded. Still bounded (issue #33 dead origin).
+            let raw;
+            try { raw = await fetchRawHtml(pageUrl, { timeoutMs: cfg.rawHtmlTimeoutMs ?? 180000 }); }
+            catch (e) { consoleMsgs.push('raw html fetch failed, using rendered DOM: ' + e.message); raw = await page.content(); }
             const rel = path.join('source', 'pages', tag + '.html');
             write(path.join(out, rel), raw);
             if (!opts.har) manifest.pages[pageUrl] = { tag, path: rel, status: docStatus, headers: docHeaders };
