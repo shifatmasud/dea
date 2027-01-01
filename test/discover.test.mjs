@@ -205,6 +205,8 @@ test('runtime request diff: missing + failed exact URLs', () => {
     { url: 'https://site.test/assets/libs/draco/draco_decoder.wasm', status: 200, type: 'worker' },
     { url: 'https://site.test/assets/gone.js', status: 404, type: 'script' },
     { url: 'https://other.test/x.js', status: 200, type: 'script' },
+    { url: 'blob:https://site.test/f1325a4b-f82e-440c-b9dc-32df00d4150c', status: 206, type: 'media' },
+    { url: 'data:audio/wav;base64,UklGRg==', status: 200, type: 'media' },
   ];
   const d = runtimeRequestDiff(reqs, ['https://site.test/assets/app.js'], 'https://site.test');
   assert.deepEqual(d.missing.map((m) => m.url), ['https://site.test/assets/libs/draco/draco_decoder.wasm']);
