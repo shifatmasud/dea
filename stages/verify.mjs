@@ -175,7 +175,7 @@ export async function verify(out, cfg) {
     const externalRequests = [...new Set(reqs.map((r) => { try { return new URL(r.url); } catch (e) { return null; } })
       .filter((x) => x && /^https?:$/.test(x.protocol) && x.origin !== base && !SKIP_EXT.test(x.hostname))
       .map((x) => x.origin + x.pathname))];
-    log(`verify second inputs: ogNew=${ogNewRequests} new=${start.newRequests || 0} attempted=${!!start.attempted} ogNotReached=${ogNotReached.length} ${JSON.stringify(ogNotReached.slice(0,5))} assetsCaptured=${man.assetClosure?.captured} badAfter=${bad.length - badBeforeStart} excAfter=${consoleMsgs.filter((m) => m.startsWith('pageerror')).length - excBeforeStart} probeError=${start.error || ''} autoStart=${!!start.autoStart?.candidate}`);
+    log(`verify second inputs: ogNew=${ogNewRequests} new=${start.newRequests || 0} attempted=${!!start.attempted} ogNotReached=${ogNotReached.length} ${JSON.stringify(ogNotReached.slice(0,5))} assetsCaptured=${man.assetClosure?.captured} badAfter=${bad.length - badBeforeStart} excAfter=${consoleMsgs.filter((m) => m.startsWith('pageerror')).length - excBeforeStart} probeError=${start.error || ''} autoStart=${!!start.autoStart?.candidate} errors=${JSON.stringify(consoleMsgs.filter((m) => m.startsWith('pageerror')).slice(0,3))}`);
     const result = { entry: entryPath, requests: reqs.length, bad: bad.map((r) => ({ status: r.status, url: new URL(r.url).pathname, error: r.error || '' })), console: consoleMsgs.slice(0, 30), webgl2: { ...webgl2, ...verdict }, stall, ogNotReached: ogNotReached.slice(0, 50), externalRequests, canvases: s2.canvases, start, secondStage: second, routes };
     man.verify = result;
     writeJSON(path.join(out, 'source', 'manifest.json'), man);
