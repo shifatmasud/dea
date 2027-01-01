@@ -143,7 +143,7 @@ export async function verify(out, cfg) {
     // Route navigation aborts in-flight lazy requests; recheck aborted
     // URLs against the local copy before calling them failures (#38).
     const bad = await filterAbortedServed(reqs.filter((r) => r.status >= 400 || r.error));
-    const ogPaths = new Set((man.runtimeRequests || []).filter((r) => r.status >= 200 && r.status < 300).map((r) => { try { const x = new URL(r.url); return x.origin === new URL(cfg.url).origin ? x.pathname : ''; } catch (e) { return ''; } })); // third-party paths replay under /_ext; externalRequests proves no live call
+    const ogPaths = new Set((man.runtimeRequests || []).filter((r) => r.status >= 200 && r.status < 300 && !/^(blob|data):/i.test(r.url || '')).map((r) => { try { const x = new URL(r.url); return x.origin === new URL(cfg.url).origin ? x.pathname : ''; } catch (e) { return ''; } })); // third-party paths replay under /_ext; externalRequests proves no live call
     const gotPaths = new Set(reqs.filter((r) => r.status >= 200 && r.status < 300).map((r) => new URL(r.url).pathname));
     const ogNotReached = [...ogPaths].filter((p) => p && p !== new URL(cfg.url).pathname && !gotPaths.has(p));
     const stall = detectLoaderStall({
