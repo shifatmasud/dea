@@ -190,7 +190,7 @@ export async function split(out) {
   const inline = [];
   for (const p of Object.values(man.pages)) {
     const html = fs.readFileSync(path.join(out, p.path), 'utf8');
-    let i = 0; for (const m of html.matchAll(/<script(?![^>]*\bsrc=)([^>]*)>([\s\S]*?)<\/script>/gi)) { if (/json|template|x-shader|importmap/i.test(m[1]) && !/x-shader/i.test(m[1])) continue; if (m[2].trim().length > 200) inline.push({ url: `inline:${p.tag}#${i++}`, code: m[2], shaderTag: /x-shader/i.test(m[1]) }); }
+    let i = 0; for (const m of html.matchAll(/<script(?![^>]*\bsrc=)([^>]*)>([\s\S]*?)<\/script>/gi)) { const ty = (m[1].match(/\btype\s*=\s*["']?([^\s"'>]+)/i) || [])[1] || ''; if (ty && !/^(module|text\/javascript|application\/javascript|text\/ecmascript|application\/ecmascript)$/i.test(ty) && !/x-shader/i.test(ty)) continue; if (m[2].trim().length > 200) inline.push({ url: `inline:${p.tag}#${i++}`, code: m[2], shaderTag: /x-shader/i.test(m[1]) }); }
   }
   const all = [...js.map(([u, f]) => ({ url: u, code: fs.readFileSync(path.join(out, f.path), 'utf8'), rel: f.path })), ...inline, ...thirdJs.map(([u, f]) => ({ url: u, code: fs.readFileSync(path.join(out, f.path), 'utf8'), rel: f.path, third: true }))];
   if (!all.length) return { skipped: true, note: 'site ships no JavaScript' };

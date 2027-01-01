@@ -185,7 +185,7 @@ export async function assets(out, cfg, { har } = {}) {
   // Final runtime diff: required-but-uncaptured and requested-but-failed
   // same-origin URLs fail loud with exact URLs, never silent done.
   const diff = runtimeRequestDiff(man.runtimeRequests || [], Object.keys(man.files), origin.origin);
-  for (const m of diff.missing) noteMissed({ url: m.url, why: 'runtime', reason: 'runtime-required-uncaptured' });
+  for (const m of diff.missing) { noteMissed({ url: m.url, why: 'runtime', reason: 'runtime-required-uncaptured' }); log(`assets: runtime missing ${m.url} type=${m.type || ''} status=${m.status}`); }
   for (const f of diff.failed) noteMissed({ url: f.url, why: 'runtime', reason: 'runtime-request-failed-' + (f.status || f.error) });
   man.runtimeDiff = diff;
   delete man.later;
@@ -211,5 +211,5 @@ export async function assets(out, cfg, { har } = {}) {
   log(`assets: ${want.size} candidates, ${got} saved, ${missing} not found, ${tooBig} too big, ${invalid} invalid bytes, runtime missing ${diff.missing.length}, runtime failed ${diff.failed.length}`);
   const loud = variantMissed + capturedInvalid + diff.missing.length + diff.failed.length + externalMissing;
   return { status: loud ? 'partial' : 'done', candidates: want.size, saved: got, notFound: missing, tooBig, invalid, variants: variantUrls.size, variantMissed, capturedInvalid, runtimeMissing: diff.missing.length, runtimeFailed: diff.failed.length, missed: missedList.length,
-    note: [want.size > maxN ? `capped at ${maxN}` : '', loud ? `${loud} variant/captured/runtime asset(s) missing, invalid or failed - see assetsMissed/runtimeDiff in manifest` : ''].filter(Boolean).join('; ') || undefined };
+    note: [want.size > maxN ? `capped at ${maxN}` : '', loud ? `${loud} variant/captured/runtime asset(s) missing, invalid or failed: ${missedList.slice(0, 5).map((m) => m.url || m.pattern || m.reason).join(', ')}` : ''].filter(Boolean).join('; ') || undefined };
 }
