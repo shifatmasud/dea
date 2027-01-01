@@ -159,7 +159,8 @@ for (const [u, p] of Object.entries(man.pages)) {
   const x = new URL(u); let rel = safe(decodeURIComponent(x.pathname));
   rel = rel ? (/\.html?$/i.test(rel) ? rel : rel + '/index.html') : 'index.html';
   written.delete(rel);
-  put(rel, Buffer.from(cleanHtml(fs.readFileSync(src, 'utf8'))), u);
+  const orig = p.origPath && path.join(ROOT, p.origPath);
+  put(rel, orig && fs.existsSync(orig) ? fs.readFileSync(orig) : Buffer.from(cleanHtml(fs.readFileSync(src, 'utf8'))), u);
 }
 // Deep-link entry (issue #24): no root page collected, entry lives at a
 // subpath. Root index redirects to the entry path, preserving an incoming

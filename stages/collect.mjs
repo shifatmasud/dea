@@ -15,7 +15,7 @@ import { waitForQuiet } from '../lib/quiet.mjs';
 import { classifySimpleSite, planForView, SIMPLE_ROUTE_CAP } from '../lib/collect-plan.mjs';
 import { collectQueue, isChallengeAsset } from '../lib/collect-entry.mjs';
 import { navDecision } from '../lib/nav.mjs';
-import { fetchRawHtml } from '../lib/raw-html.mjs';
+import { fetchRawHtmlFull } from '../lib/raw-html.mjs';
 
 const KEEP_TYPES = new Set(['document', 'script', 'stylesheet', 'fetch', 'xhr', 'other', 'manifest']);
 const KEEP_CT = /(javascript|ecmascript|css|html|json|wasm|x-glsl|text\/plain|xml|svg)/i;
@@ -462,12 +462,14 @@ export async function collect(cfg, out, opts = {}) {
             // Node-side fetch, generous bound: huge single-file documents
             // (issue #41, 82MB UTF-16) killed the old 15s in-page fetch and
             // the page was discarded. Still bounded (issue #33 dead origin).
-            let raw;
-            try { raw = await fetchRawHtml(pageUrl, { timeoutMs: cfg.rawHtmlTimeoutMs ?? 180000 }); }
+            let raw, orig = null;
+            try { const full = await fetchRawHtmlFull(pageUrl, { timeoutMs: cfg.rawHtmlTimeoutMs ?? 180000 }); raw = full.text; if (full.encoding !== 'utf-8') orig = full; }
             catch (e) { consoleMsgs.push('raw html fetch failed, using rendered DOM: ' + e.message); raw = await page.content(); }
             const rel = path.join('source', 'pages', tag + '.html');
             write(path.join(out, rel), raw);
-            if (!opts.har) manifest.pages[pageUrl] = { tag, path: rel, status: docStatus, headers: docHeaders };
+            let origPath;
+            if (orig) { origPath = rel + '.orig'; write(path.join(out, origPath), orig.bytes); }
+            if (!opts.har) manifest.pages[pageUrl] = { tag, path: rel, ...(origPath ? { origPath, encoding: orig.encoding } : {}), status: docStatus, headers: docHeaders };
           } catch (e) { consoleMsgs.push('raw html fetch failed: ' + e.message); }
         }
         await page.screenshot({ path: path.join(dir, '00_loaded.png') }).catch(() => {});

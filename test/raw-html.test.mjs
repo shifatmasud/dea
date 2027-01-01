@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { decodeHtmlBuffer, fetchRawHtml } from '../lib/raw-html.mjs';
+import { decodeHtmlBuffer, fetchRawHtml, fetchRawHtmlFull, htmlEncoding } from '../lib/raw-html.mjs';
 
 test('UTF-16LE BOM html decodes to utf8 text (Island #41: 82MB single file)', () => {
   const html = '<!doctype html><title>Island</title>';
@@ -24,5 +24,17 @@ test('fetchRawHtml streams a large utf16 document whole', async () => {
   try {
     const out = await fetchRawHtml(`http://127.0.0.1:${srv.address().port}/Island/`, { timeoutMs: 30000 });
     assert.equal(out, html);
+  } finally { srv.close(); }
+});
+
+test('fetchRawHtmlFull keeps original UTF-16 bytes (binary-in-code-units, Island #48)', async () => {
+  const body = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<title>x</title>', 'utf16le'), Buffer.from([0x00, 0xd8, 0x41, 0x00])]);
+  assert.equal(htmlEncoding(body), 'utf-16le');
+  const srv = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(body); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const full = await fetchRawHtmlFull(`http://127.0.0.1:${srv.address().port}/`, { timeoutMs: 30000 });
+    assert.equal(full.encoding, 'utf-16le');
+    assert.ok(full.bytes.equals(body));
   } finally { srv.close(); }
 });
