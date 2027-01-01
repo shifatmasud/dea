@@ -214,5 +214,6 @@ test('fixture: late request during probe cycle + failed external fetch still aut
 test('single-file parity: start press loads nothing on either side (#41)', () => {
   assert.equal(secondStageVerdict({ ogAttempted: true, ogReached: false, ogNewRequests: 0, attempted: true, reached: false, newRequests: 0, ogNotReached: 0, assetsCaptured: true }).ok, true);
   assert.equal(secondStageVerdict({ ogAttempted: true, ogReached: false, ogNewRequests: 0, attempted: true, reached: false, newRequests: 0, ogNotReached: 3, assetsCaptured: true }).ok, false);
-  assert.equal(secondStageVerdict({ ogAttempted: true, ogReached: false, ogNewRequests: 0, attempted: true, reached: false, newRequests: 0, ogNotReached: 0 }).ok, false);;
+  assert.equal(secondStageVerdict({ ogAttempted: true, ogReached: false, ogNewRequests: 0, attempted: true, reached: false, newRequests: 0, ogNotReached: 0 }).ok, false);
+  assert.equal(secondStageVerdict({ attempted: true, reached: false, newRequests: 0, ogNotReached: 0, assetsCaptured: true }).ok, true);
 });
